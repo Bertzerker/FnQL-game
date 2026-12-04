@@ -133,7 +133,7 @@ static void CheckMenus(void) {
         "itemDef { name gated4 type 1 visible 1 cvarTest3 third showCvar3 { on } cvarTest4 fourth hideCvar4 { off } outlineimage ui/assets/outline } "
         "itemDef { name presetA type 15 cvarPreset { alpha 2 beta enabled } } "
         "itemDef { name presetB type 15 cvarPreset { alpha 3 beta NULL } } "
-        "itemDef { name presets type 16 cvara selection cvarPresetList { A presetA B presetB } rect 10 10 100 20 visible 1 } "
+        "itemDef { name presets type 16 cvara selection cvarPresetList { A presetA B presetB C presetA } maxPaintChars 20 rect 10 10 100 20 visible 1 } "
         "itemDef { name slider type 14 cvarInt volume 5 0 10 precision 2 maxPaintChars 4 } }";
     tokens = fixture; Menu_New(1);
     menu = Menus_FindByName("gate"); assert(menu && menu->itemCount == 6);
@@ -151,6 +151,7 @@ static void CheckMenus(void) {
     Set("fourth", "off"); assert(!Item_EnableShowViaCvar(item, CVAR_SHOW));
     Set("fourth", "on"); Set("third", "off"); assert(!Item_EnableShowViaCvar(item, CVAR_SHOW));
     item = Menu_FindItemByName(menu, "presets");
+    assert(item->maxPaintChars == 20 && !strcmp(((multiDef_t *)item->typeData)->cvarList[2], "C"));
     Set("alpha", "2.0"); Set("beta", "enabled");
     assert(!strcmp(Item_Multi_Setting(item), "Custom"));
     Set("selection", "A"); assert(!strcmp(Item_Multi_Setting(item), "A"));
@@ -298,7 +299,7 @@ static void CheckInteraction(void) {
     Menus_CloseAll();
     /* Retail Menu_HandleKey 0x10019dd5/0x10019e26: editing starts in insert mode. */
     uiInfo.uiDC.setOverstrikeMode = SetOverstrike; uiInfo.uiDC.getOverstrikeMode = GetOverstrike;
-    field.maxChars = field.maxPaintChars = 8;
+    edit.maxChars = edit.maxPaintChars = 8;
     edit.type = ITEM_TYPE_EDITFIELD; edit.cvar = "fieldvalue"; edit.typeData = &field; edit.parent = &menu;
     edit.window.flags = WINDOW_HASFOCUS | WINDOW_VISIBLE; edit.window.rect.w = 100; edit.window.rect.h = 20;
     menu.items[0] = &edit; menu.itemCount = 1; menu.window.rect.w = 640; menu.window.rect.h = 480; menu.window.flags = WINDOW_HASFOCUS | WINDOW_VISIBLE;

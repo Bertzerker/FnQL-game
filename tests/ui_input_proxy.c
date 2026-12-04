@@ -106,15 +106,31 @@ static int __cdecl ProxyConsole(int realTime) {
     return ((console_t)wrapped[7])(ProxyTime(realTime));
 }
 
+static HMODULE Target(void) {
+    static HMODULE target;
+    char path[MAX_PATH] = "";
+    if (!target && GetEnvironmentVariableA("FNQL_UI_PROXY_TARGET", path, sizeof(path)) < sizeof(path) && path[0]) {
+        target = LoadLibraryA(path);
+    }
+    return target;
+}
+
+/* FnQL-native hosting on x64 checks the wrapped module's identity. */
+__declspec(dllexport) const void *__cdecl FnQL_GetModuleInfo(void) {
+    typedef const void *(__cdecl *info_t)(void);
+    HMODULE target = Target();
+    info_t info = target ? (info_t)GetProcAddress(target, "FnQL_GetModuleInfo") : NULL;
+    return info ? info() : NULL;
+}
+
 __declspec(dllexport) void __cdecl dllEntry(void **table, const void *engineImports, int *version) {
-    char path[MAX_PATH];
     void **table_out = NULL;
     HMODULE target;
     entry_t entry;
     int i;
     if (table) *table = NULL;
-    if (!engineImports || !GetEnvironmentVariableA("FNQL_UI_PROXY_TARGET", path, sizeof(path))) return;
-    target = LoadLibraryA(path);
+    if (!engineImports) return;
+    target = Target();
     entry = target ? (entry_t)GetProcAddress(target, "dllEntry") : NULL;
     if (!entry) return;
     memcpy(imports, engineImports, sizeof(imports));

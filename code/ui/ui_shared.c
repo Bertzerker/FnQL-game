@@ -2122,8 +2122,8 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key) {
 		memset(buff, 0, sizeof(buff));
 		DC->getCVarString(item->cvar, buff, sizeof(buff));
 		len = strlen(buff);
-		if (editPtr->maxChars && len > editPtr->maxChars) {
-			len = editPtr->maxChars;
+		if (item->maxChars && len > item->maxChars) {
+			len = item->maxChars;
 		}
 		if ( key & K_CHAR_FLAG ) {
 			key &= ~K_CHAR_FLAG;
@@ -2156,12 +2156,12 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key) {
 			}
 
 			if (!DC->getOverstrikeMode()) {
-				if (( len == MAX_EDITFIELD - 1 ) || (editPtr->maxChars && len >= editPtr->maxChars)) {
+				if (( len == MAX_EDITFIELD - 1 ) || (item->maxChars && len >= item->maxChars)) {
 					return qtrue;
 				}
 				memmove( &buff[item->cursorPos + 1], &buff[item->cursorPos], len + 1 - item->cursorPos );
 			} else {
-				if (editPtr->maxChars && item->cursorPos >= editPtr->maxChars) {
+				if (item->maxChars && item->cursorPos >= item->maxChars) {
 					return qtrue;
 				}
 			}
@@ -2172,7 +2172,7 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key) {
 
 			if (item->cursorPos < len + 1) {
 				item->cursorPos++;
-				if (editPtr->maxPaintChars && item->cursorPos > editPtr->maxPaintChars) {
+				if (item->maxPaintChars && item->cursorPos > item->maxPaintChars) {
 					editPtr->paintOffset++;
 				}
 			}
@@ -2189,7 +2189,7 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key) {
 
 			if ( key == K_RIGHTARROW || key == K_KP_RIGHTARROW ) 
 			{
-				if (editPtr->maxPaintChars && item->cursorPos >= editPtr->maxPaintChars && item->cursorPos < len) {
+				if (item->maxPaintChars && item->cursorPos >= item->maxPaintChars && item->cursorPos < len) {
 					item->cursorPos++;
 					editPtr->paintOffset++;
 					return qtrue;
@@ -2219,8 +2219,8 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key) {
 
 			if ( key == K_END || key == K_KP_END)  {// ( tolower(key) == 'e' && trap_Key_IsDown( K_CTRL ) ) ) {
 				item->cursorPos = len;
-				if(item->cursorPos > editPtr->maxPaintChars) {
-					editPtr->paintOffset = len - editPtr->maxPaintChars;
+				if(item->cursorPos > item->maxPaintChars) {
+					editPtr->paintOffset = len - item->maxPaintChars;
 				}
 				return qtrue;
 			}
@@ -3171,9 +3171,9 @@ void Item_TextField_Paint(itemDef_t *item) {
 	offset = (item->text && *item->text) ? 8 : 0;
 	if (item->window.flags & WINDOW_HASFOCUS && g_editingField) {
 		char cursor = DC->getOverstrikeMode() ? '_' : '|';
-		DC->drawTextWithCursor(item->textRect.x + item->textRect.w + offset, item->textRect.y, item->textscale, newColor, buff + editPtr->paintOffset, item->cursorPos - editPtr->paintOffset , cursor, editPtr->maxPaintChars, item->textStyle);
+		DC->drawTextWithCursor(item->textRect.x + item->textRect.w + offset, item->textRect.y, item->textscale, newColor, buff + editPtr->paintOffset, item->cursorPos - editPtr->paintOffset , cursor, item->maxPaintChars, item->textStyle);
 	} else {
-		DC->drawText(item->textRect.x + item->textRect.w + offset, item->textRect.y, item->textscale, newColor, buff + editPtr->paintOffset, 0, editPtr->maxPaintChars, item->textStyle);
+		DC->drawText(item->textRect.x + item->textRect.w + offset, item->textRect.y, item->textscale, newColor, buff + editPtr->paintOffset, 0, item->maxPaintChars, item->textStyle);
 	}
 
 }
@@ -3222,9 +3222,9 @@ void Item_Multi_Paint(itemDef_t *item) {
 
 	if (item->text) {
 		Item_Text_Paint(item);
-		DC->drawText(item->textRect.x + item->textRect.w + 8, item->textRect.y, item->textscale, newColor, text, 0, 0, item->textStyle);
+		DC->drawText(item->textRect.x + item->textRect.w + 8, item->textRect.y, item->textscale, newColor, text, 0, item->maxPaintChars, item->textStyle);
 	} else {
-		DC->drawText(item->textRect.x, item->textRect.y, item->textscale, newColor, text, 0, 0, item->textStyle);
+		DC->drawText(item->textRect.x, item->textRect.y, item->textscale, newColor, text, 0, item->maxPaintChars, item->textStyle);
 	}
 }
 
@@ -3574,12 +3574,8 @@ void Item_Slider_Paint(itemDef_t *item) {
 
 void Item_Bind_Paint(itemDef_t *item) {
 	vec4_t newColor, lowLight;
-	int maxChars = 0;
+	int maxChars = item->maxPaintChars;
 	menuDef_t *parent = (menuDef_t*)item->parent;
-	editFieldDef_t *editPtr = (editFieldDef_t*)item->typeData;
-	if (editPtr) {
-		maxChars = editPtr->maxPaintChars;
-	}
 
 	if (item->window.flags & WINDOW_HASFOCUS) {
 		if (g_bindItem == item) {
@@ -4544,8 +4540,8 @@ void Item_ValidateTypeData(itemDef_t *item) {
 		if (!item->typeData) return;
 		memset(item->typeData, 0, sizeof(editFieldDef_t));
 		if (item->type == ITEM_TYPE_EDITFIELD) {
-			if (!((editFieldDef_t *) item->typeData)->maxPaintChars) {
-				((editFieldDef_t *) item->typeData)->maxPaintChars = MAX_EDITFIELD;
+			if (!item->maxPaintChars) {
+				item->maxPaintChars = MAX_EDITFIELD;
 			}
 		}
 	} else if ((item->type == ITEM_TYPE_MULTI || item->type == ITEM_TYPE_PRESET || item->type == ITEM_TYPE_PRESETLIST)) {
@@ -5131,38 +5127,12 @@ static qboolean ItemParse_cvara(itemDef_t *item, int handle) {
 }
 
 qboolean ItemParse_maxChars( itemDef_t *item, int handle ) {
-	editFieldDef_t *editPtr;
-	int maxChars;
-
-	Item_ValidateTypeData(item);
-	if (!item->typeData)
-		return qfalse;
-
-	if (!PC_Int_Parse(handle, &maxChars)) {
-		return qfalse;
-	}
-	editPtr = (editFieldDef_t*)item->typeData;
-	editPtr->maxChars = maxChars;
-	return qtrue;
+	return PC_Int_Parse(handle, &item->maxChars);
 }
 
 qboolean ItemParse_maxPaintChars( itemDef_t *item, int handle ) {
-	editFieldDef_t *editPtr;
-	int maxChars;
-
-	Item_ValidateTypeData(item);
-	if (!item->typeData)
-		return qfalse;
-
-	if (!PC_Int_Parse(handle, &maxChars)) {
-		return qfalse;
-	}
-	editPtr = (editFieldDef_t*)item->typeData;
-	editPtr->maxPaintChars = maxChars;
-	return qtrue;
+	return PC_Int_Parse(handle, &item->maxPaintChars);
 }
-
-
 
 qboolean ItemParse_cvarFloat( itemDef_t *item, int handle ) {
 	editFieldDef_t *editPtr;

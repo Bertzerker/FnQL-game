@@ -172,8 +172,6 @@ typedef struct editFieldDef_s {
   float maxVal;                  //
   float defVal;                  //
 	float range;									 // 
-  int maxChars;                  // for edit fields
-  int maxPaintChars;             // for edit fields
 	int paintOffset;							 // 
 } editFieldDef_t;
 
@@ -213,6 +211,8 @@ typedef struct itemDef_s {
   float textaligny;              // ( optional ) text alignment x coord
   float textscale;               // scale percentage from 72pts
   int textStyle;                 // ( optional ) style, normal and shadowed are it for now
+  int maxChars;                  // input length
+  int maxPaintChars;             // display limit shared by edits, binds and choices
   const char *text;              // display text
   void *parent;                  // menu owner
   qhandle_t asset;               // handle to asset

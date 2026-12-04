@@ -5039,8 +5039,16 @@ static void UI_LoadAfterliveInGame(void) {
 	hooks = Menus_FindByName("afterlive_hooks");
 	if (hooks) {
 		UI_AttachAfterliveItem(hooks, "afterlive_nav", "ingame", "afterlive_nav");
-		UI_AttachAfterliveItem(hooks, "afterlive_weapons_nav", "ingame", "afterlive_weapons_nav");
 		UI_AttachAfterliveItem(hooks, "afterlive_ability", "ingame_controls", "actions");
+	}
+	/* Retail routes both buttons to Awesomium. Keep the match connected when
+	 * navigating the native pages on a build without that backend. */
+	if (mod && !trap_Cvar_VariableValue("ui_browserAwesomium")) {
+		menuDef_t *nav = Menus_FindByName("ingame");
+		itemDef_t *home = nav ? Menu_FindItemByName(nav, "navbtn5") : NULL;
+		itemDef_t *settings = nav ? Menu_FindItemByName(nav, "navbtn6") : NULL;
+		if (home && Menus_FindByName("afterlive_main")) home->action = "open afterlive_main";
+		if (settings && Menus_FindByName("ingame_options")) settings->action = "open ingame_options";
 	}
 }
 
