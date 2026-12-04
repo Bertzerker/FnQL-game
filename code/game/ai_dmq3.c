@@ -3023,6 +3023,31 @@ int BotFindEnemy(bot_state_t *bs, int curenemy) {
 	aas_entityinfo_t entinfo, curenemyinfo;
 	vec3_t dir, angles;
 
+	// Respond to fire from a deployable through the regular battle AI.
+	int deployable = level.clients[bs->client].afterliveSentryThreat;
+	if (!(deployable >= MAX_CLIENTS && G_IsHostileSentry(&g_entities[deployable], &g_entities[bs->client]) &&
+		BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, deployable))) {
+		deployable = -1;
+		float nearest = 800.0f * 800.0f;
+		for (i = MAX_CLIENTS; g_afterliveClasses.integer && i < level.num_entities; ++i) {
+			gentity_t *target = &g_entities[i];
+			if (!G_IsSettledTotem(target) || G_AfterliveTotemBlocksDamage(target, &g_entities[bs->client])) continue;
+			float distance = BotDistanceSquared(bs->eye, target->r.currentOrigin);
+			if (distance < nearest && BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, distance < 384.0f * 384.0f || curenemy == i ? 360 : 120, i)) {
+				nearest = distance;
+				deployable = i;
+			}
+		}
+	}
+	if (deployable >= MAX_CLIENTS) {
+		if (curenemy == deployable) return qfalse;
+		if (g_debugDamage.integer) G_LogPrintf("AfterliveDeployable: bot %i targets %i at %s from %s\n", bs->client, deployable, vtos(g_entities[deployable].r.currentOrigin), vtos(bs->origin));
+		bs->deployableEnemy = bs->enemy = deployable;
+		bs->enemysight_time = bs->enemyvisible_time = FloatTime();
+		bs->enemydeath_time = 0;
+		bs->enemysuicide = bs->enemyheard = qfalse;
+		return qtrue;
+	}
 	alertness = trap_Characteristic_BFloat(bs->character, CHARACTERISTIC_ALERTNESS, 0, 1);
 	if (bs->settings.skill > 1) {
 		easyfragger = trap_Characteristic_BFloat(bs->character, CHARACTERISTIC_EASY_FRAGGER, 0, 1);
@@ -3458,7 +3483,9 @@ void BotAimAtEnemy(bot_state_t *bs) {
 			target[2] = (float)( entinfo.origin[2] + 32.0 );
 		}
 #endif
-		//aim at the obelisk
+		if (G_IsHostileSentry(&g_entities[bs->enemy], &g_entities[bs->client])) target[2] += 17;
+		if (G_IsSettledTotem(&g_entities[bs->enemy])) target[2] += 20;
+		//aim at the stationary target
 		VectorSubtract(target, bs->eye, dir);
 		BotVectoAngles(dir, bs->ideal_viewangles);
 		//set the aim target before trying to attack
@@ -5432,6 +5459,14 @@ void BotDeathmatchAI(bot_state_t *bs, float thinktime) {
 		//
 		BotSetupAlternativeRouteGoals();
 	}
+	if (bs->deployableEnemy && !(G_IsSettledTotem(&g_entities[bs->deployableEnemy]) &&
+		!G_AfterliveTotemBlocksDamage(&g_entities[bs->deployableEnemy], &g_entities[bs->client])) && !G_IsHostileSentry(&g_entities[bs->deployableEnemy], &g_entities[bs->client])) {
+		if (bs->enemy == bs->deployableEnemy) bs->enemy = -1;
+		bs->deployableEnemy = 0;
+	}
+	int threat = level.clients[bs->client].afterliveSentryThreat;
+	if (threat && !G_IsHostileSentry(&g_entities[threat], &g_entities[bs->client]))
+		level.clients[bs->client].afterliveSentryThreat = 0;
 	//no ideal view set
 	bs->flags &= ~BFL_IDEALVIEWSET;
 	//

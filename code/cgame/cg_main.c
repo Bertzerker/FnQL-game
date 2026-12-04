@@ -142,6 +142,7 @@ void CG_RegisterCvars( void ) {
 	cgs.localServer = atoi( var );
 
 	forceModelModificationCount = cg_forceModel.modificationCount;
+	CG_RegisterWeaponVariants();
 	enemyModelModificationCount = cg_enemyModel.modificationCount;
 	enemyColorsModificationCount = cg_enemyColors.modificationCount;
 	teamModelModificationCount = cg_teamModel.modificationCount;
@@ -182,12 +183,20 @@ CG_UpdateCvars
 void CG_UpdateCvars( void ) {
 	int			i;
 	const cvarTable_t	*cv;
+	qboolean qcSkinChanged = qfalse;
 
 	for ( i = 0, cv = cvarTable ; i < ARRAY_LEN( cvarTable ) ; i++, cv++ ) {
+		const int previous = cv->vmCvar->modificationCount;
 		trap_Cvar_Update( cv->vmCvar );
+		if ( cgs.qcActive && previous != cv->vmCvar->modificationCount &&
+			(cv->vmCvar == &cg_forceEnemySkin || cv->vmCvar == &cg_forceTeamSkin ||
+			 cv->vmCvar == &cg_forceEnemyModel || cv->vmCvar == &cg_forceTeamModel ||
+			 cv->vmCvar == &cg_qcTeamBright || cv->vmCvar == &cg_qcEnemyBright) )
+			qcSkinChanged = qtrue;
 	}
 
 	// check for modications here
+	CG_UpdateWeaponVariants();
 
 	// Quake III told the server through a "teamoverlay" userinfo key whether
 	// to send team information.  Retail has no such key (neither module
@@ -196,7 +205,7 @@ void CG_UpdateCvars( void ) {
 	drawTeamOverlayModificationCount = cg_drawTeamOverlay.modificationCount;
 
 	// if model changed
-	if ( forceModelModificationCount != cg_forceModel.modificationCount 
+	if ( qcSkinChanged || forceModelModificationCount != cg_forceModel.modificationCount 
 		|| enemyModelModificationCount != cg_enemyModel.modificationCount
 		|| enemyColorsModificationCount != cg_enemyColors.modificationCount
 		|| teamModelModificationCount != cg_teamModel.modificationCount
@@ -596,6 +605,48 @@ static void CG_RegisterGraphics( void ) {
 	cgs.media.blueProxMine = trap_R_RegisterModel( "models/weaphits/proxmineb.md3" );
 #endif
 	cgs.media.plasmaBallShader = trap_R_RegisterShader( "sprites/plasma1" );
+	if ( atoi( Info_ValueForKey( CG_ConfigString( CS_SERVERINFO ), "g_warpath" ) ) ) {
+		CG_RegisterWarpath();	// afterlive-warpath.pk3
+	}
+	CG_RegisterDomination();
+	if ( atoi( Info_ValueForKey( CG_ConfigString( CS_SERVERINFO ), "g_afterliveClasses" ) ) ) {
+		static const char *const icons[AL_CLASS_COUNT] = {
+			[AL_CLASS_RANGER] = "ranger", [AL_CLASS_VISOR] = "visor", [AL_CLASS_SORLAG] = "sorlag",
+			[AL_CLASS_KEEL] = "keel", [AL_CLASS_NYX] = "nyx", [AL_CLASS_SLASH] = "slash",
+			[AL_CLASS_SCALEBEARER] = "scalebearer", [AL_CLASS_DEATHKNIGHT] = "deathknight",
+			[AL_CLASS_ANARKI] = "anarki", [AL_CLASS_ATHENA] = "athena",
+			[AL_CLASS_GALENA] = "galena", [AL_CLASS_SLAYER] = "doomslayer",
+			[AL_CLASS_STROGG] = "strogg", [AL_CLASS_CLUTCH] = "clutch",
+			[AL_CLASS_EISEN] = "eisen", [AL_CLASS_BJ] = "bj"
+		};
+		int id;
+		cgs.media.afterliveHudGrenade = trap_R_RegisterShaderNoMip( "gfx/afterlive/hud/grenade.png" );
+		cgs.media.afterliveHudDash = trap_R_RegisterShaderNoMip( "gfx/afterlive/hud/dash.png" );
+		cgs.media.afterliveHudRing = trap_R_RegisterShaderNoMip( "gfx/afterlive/hud/ring.png" );
+		for ( id = 1; id < AL_CLASS_COUNT; ++id ) {
+			// same-sized white glyphs for every champion (afterlive-hud.pk3)
+			if ( icons[id] ) {
+				cgs.media.afterliveHudIcons[id] = trap_R_RegisterShaderNoMip( va( "gfx/afterlive/hud/%s.png", icons[id] ) );
+			}
+		}
+		cgs.media.afterliveAcidFlightShader = trap_R_RegisterShader( "afterlive/acid_flight" );
+		cgs.media.afterliveAcidBubbleShader = trap_R_RegisterShader( "afterlive/acid_bubbles" );
+		cgs.media.afterliveAcidPoolShader = trap_R_RegisterShader( "afterlive/acid_pool" );
+		cgs.media.afterliveGlowShader = trap_R_RegisterShader( "afterlive/fx_glow" );
+		cgs.media.afterliveLineShader = trap_R_RegisterShader( "afterlive/fx_line" );
+		cgs.media.clutchBarrierShader = trap_R_RegisterShader( "gfx/afterlive/clutch_barrier" );
+		cgs.media.afterliveWaveShader = trap_R_RegisterShader( "afterlive/fx_wave" );
+		cgs.media.afterliveTotemModel = trap_R_RegisterModel( "models/afterlive/galena/totem.iqm" );
+		cgs.media.afterliveGrenadeModel = trap_R_RegisterModel( "models/afterlive/keel/grenade.iqm" );
+		cgs.media.afterliveSightShader = trap_R_RegisterShaderNoMip( "gfx/afterlive/sight.png" );
+		cgs.media.afterliveSightMask = trap_R_RegisterShader( "afterlive/sight_mask" );
+		for ( id = 0; id < 4; ++id ) {
+			cgs.media.afterliveSightHull[id] = trap_R_RegisterShader( va( "afterlive/sight_outline%i", id ) );
+		}
+		CG_RegisterAfterliveFlame();
+		CG_ResetAfterliveInject();
+		CG_ResetAfterliveBerserk();
+	}
 	cgs.media.lagometerShader = trap_R_RegisterShader("lagometer" );
 	// retail 0x1000b610 / 0x1002320b
 	cgs.media.inputCmdShaders[0] = trap_R_RegisterShaderNoMip( "gfx/2d/race/cmd_up" );
@@ -609,6 +660,10 @@ static void CG_RegisterGraphics( void ) {
 
 	cgs.media.tracerShader = trap_R_RegisterShader( "gfx/misc/tracer" );
 	cgs.media.selectShader = trap_R_RegisterShader( "gfx/2d/select" );
+	if ( cgs.qcMode ) {
+		cgs.media.hmgScope = trap_R_RegisterShaderNoMip( "gfx/afterlive/scope_hmg" );
+		cgs.media.railScope = trap_R_RegisterShaderNoMip( "gfx/afterlive/scope_rail" );
+	}
 
 	for ( i = 0 ; i < CG_NUM_CROSSHAIRS ; i++ ) {
 		/* Retail pak00: crosshair1..29 (PNG and TGA), numbered from one. */
@@ -623,6 +678,12 @@ static void CG_RegisterGraphics( void ) {
 	cgs.media.quadWeaponShader = trap_R_RegisterShader("powerups/quadWeapon" );
 	cgs.media.battleSuitShader = trap_R_RegisterShader("powerups/battleSuit" );
 	cgs.media.battleWeaponShader = trap_R_RegisterShader("powerups/battleWeapon" );
+	if (cgs.qcMode) {
+		qhandle_t body = trap_R_RegisterShader("afterlive/protection");
+		qhandle_t weapon = trap_R_RegisterShader("afterlive/protectionWeapon");
+		if (body) cgs.media.battleSuitShader = body;
+		if (weapon) cgs.media.battleWeaponShader = weapon;
+	}
 	cgs.media.invisShader = trap_R_RegisterShader("powerups/invisibility" );
 	// Retail 10023654 / 1002366c; assets remain in the user's installation.
 	cgs.media.noPlayerClipShader = trap_R_RegisterShader("noPlayerClipShader");
@@ -772,6 +833,23 @@ static void CG_RegisterGraphics( void ) {
 		if ( items[ i ] == '1' || cg_buildScript.integer ) {
 			CG_LoadingItem( i );
 			CG_RegisterItemVisuals( i );
+		}
+	}
+
+	if ( cgs.qcMode ) {
+		// CS_ITEMS lists map pickups. A QC spawn weapon can be absent from
+		// that list and still need both presentation models on its first draw.
+		int kit = atoi( CG_ConfigString( CS_STARTING_WEAPONS ) );
+		if ( kit & (1 << 14) ) {
+			// G_GiveSpawnLoadout uses map weapons in this mode; only the
+			// three base weapons can be added after CS_ITEMS was published.
+			kit &= (1 << (WP_GAUNTLET - 1)) | (1 << (WP_MACHINEGUN - 1)) |
+			       (1 << (WP_GRAPPLING_HOOK - 1));
+		}
+		for ( int weapon = WP_GAUNTLET; weapon < WP_NUM_WEAPONS; ++weapon ) {
+			if ( kit & (1 << (weapon - 1)) ) {
+				CG_RegisterWeapon( weapon );
+			}
 		}
 	}
 
@@ -1773,6 +1851,7 @@ void CG_Init( int serverMessageNum, int serverCommandSequence, int clientNum ) {
 
 	CG_LoadingString( "sounds" );
 
+	CG_ResetQCActionSounds();
 	CG_RegisterSounds();
 	CG_LoadingStageDone();
 

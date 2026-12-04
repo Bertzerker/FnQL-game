@@ -30,6 +30,15 @@ static gitem_t quad = { "item_quad", NULL, { "q.md3", NULL, NULL, NULL, "x.md3" 
 int main(void) {
     qboolean bobs;
     int fx;
+    float scale = 1;
+    vec3_t offset = {0, 0, 0};
+    CG_ParsePickupFit("0.8 0 3", &scale, offset);
+    CG_ParsePickupFit("nan 0 0 0", &scale, offset);
+    CG_ParsePickupFit("2 0 0 400", &scale, offset);
+    CG_ParsePickupFit("2 1 2 3 trailing", &scale, offset);
+    CHECK(scale == 1 && offset[0] == 0 && offset[1] == 0 && offset[2] == 0);
+    CG_ParsePickupFit("0.875 -2 4 1.5\n", &scale, offset);
+    CHECK(scale == 0.875f && offset[0] == -2 && offset[1] == 4 && offset[2] == 1.5f);
 
     /* The row mask hides an item by gametype: the flags in One Flag only. */
     CHECK(CG_ItemHiddenInGametype(&redFlag, GT_1FCTF) && !CG_ItemHiddenInGametype(&redFlag, GT_CTF));

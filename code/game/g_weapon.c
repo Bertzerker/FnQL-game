@@ -110,8 +110,10 @@ qboolean CheckGauntletAttack( gentity_t *ent ) {
 		end[i] = (float)( forward[i] * 43.0 + muzzle[i] );
 	}
 
-	trap_Trace( &tr, muzzle, NULL, NULL, end, ent->s.number,
-		pmove_noPlayerClip.integer ? CONTENTS_SOLID : MASK_SHOT );
+	const qboolean fists = G_AfterliveBerserkActive( ent );
+	const vec3_t mins = { -8, -8, -8 }, maxs = { 8, 8, 8 };
+	G_ShotTrace( &tr, muzzle, fists ? mins : NULL, fists ? maxs : NULL, end,
+		ent->s.number, pmove_noPlayerClip.integer ? CONTENTS_SOLID : MASK_SHOT, NULL, qfalse );
 	if ( !( tr.surfaceFlags & SURF_NOIMPACT ) && g_entities[ tr.entityNum ].takedamage ) {
 		ent->target_ent = &g_entities[ tr.entityNum ];
 		return qtrue;
@@ -177,16 +179,18 @@ static void Bullet_Fire( gentity_t *ent, float spread, int damage, int mod ) {
 	gentity_t	*tent;
 	gentity_t	*traceEnt;
 	int			i, passent;
+	// QC modes: 6000 units of range at the same angles (spread / 8192)
+	const float	reach = g_qcMode.integer ? QC_HITSCAN_RANGE : 8192.0f * 16.0f;
 
 	const int	mask = pmove_noPlayerClip.integer ? CONTENTS_SOLID : MASK_SHOT;
 
 	damage = (int)( (float)damage * s_quadFactor );
 
 	r = random() * M_PI * 2.0f;
-	u = sin(r) * crandom() * spread * 16;
-	r = cos(r) * crandom() * spread * 16;
+	u = sin(r) * crandom() * spread * reach / 8192.0f;
+	r = cos(r) * crandom() * spread * reach / 8192.0f;
 
-	VectorMA( muzzle, ( 8192.0 * 16.0 ), forward, end );
+	VectorMA( muzzle, reach, forward, end );
 	VectorMA( end, r, right, end );
 	VectorMA( end, u, up, end );
 
@@ -196,14 +200,16 @@ static void Bullet_Fire( gentity_t *ent, float spread, int damage, int mod ) {
 		// unlagged
 		G_DoTimeShiftFor( ent );
 
-		if ( g_playerCylinders.integer ) {
-			trap_TraceCapsule( &tr, muzzle, NULL, NULL, end, passent, mask );
-		} else {
-			trap_Trace( &tr, muzzle, NULL, NULL, end, passent, mask );
-		}
+		G_ShotTrace( &tr, muzzle, NULL, NULL, end, passent, mask, ent, g_playerCylinders.integer != 0 );
 
 		// unlagged
 		G_UndoTimeShiftFor( ent );
+
+		if ( g_debugDamage.integer >= 2 && mod == MOD_HMG && !i ) {
+			G_Printf( "HMG trace: cmd %i damage %i offset %.3f %.3f hit %i at %.2f %.2f %.2f\n",
+				ent->client->ps.commandTime, damage, r, u, tr.entityNum,
+				tr.endpos[0], tr.endpos[1], tr.endpos[2] );
+		}
 
 		if ( tr.surfaceFlags & SURF_NOIMPACT )
 			return;
@@ -305,7 +311,7 @@ g_damage_sg_falloff for each g_range_sg_falloff past the first.  Returns the
 damage done to an enemy player, which the pattern totals.
 ================
 */
-static int ShotgunPellet( const vec3_t start, const vec3_t end, gentity_t *ent, qboolean inner ) {
+static int ShotgunPellet( const vec3_t start, const vec3_t end, gentity_t *ent, qboolean inner, int *victim ) {
 	trace_t		tr;
 	int			damage, i, passent, steps, range;
 	gentity_t	*traceEnt;
@@ -318,11 +324,7 @@ static int ShotgunPellet( const vec3_t start, const vec3_t end, gentity_t *ent, 
 	VectorCopy( end, tr_end );
 
 	for ( i = 0; i < 10; i++ ) {
-		if ( g_playerCylinders.integer ) {
-			trap_TraceCapsule( &tr, tr_start, NULL, NULL, tr_end, passent, mask );
-		} else {
-			trap_Trace( &tr, tr_start, NULL, NULL, tr_end, passent, mask );
-		}
+		G_ShotTrace( &tr, tr_start, NULL, NULL, tr_end, passent, mask, ent, g_playerCylinders.integer != 0 );
 		traceEnt = &g_entities[ tr.entityNum ];
 
 		// send bullet impact
@@ -370,6 +372,9 @@ static int ShotgunPellet( const vec3_t start, const vec3_t end, gentity_t *ent, 
 		G_Damage( traceEnt, ent, ent, forward, tr.endpos, damage, 0, MOD_SHOTGUN );
 		if ( traceEnt->takedamage && traceEnt != ent && traceEnt->client && ent->client
 			&& !OnSameTeam( traceEnt, ent ) && !traceEnt->client->ps.powerups[PW_FROZEN] ) {
+			if ( victim ) {
+				*victim = traceEnt->s.number;
+			}
 			return damage;
 		}
 		return 0;
@@ -447,7 +452,7 @@ static void ShotgunPattern( const vec3_t origin, const vec3_t target, gentity_t 
 			end[j] = (float)( (double)up[j] * along + end[j] );
 		}
 
-		damage = ShotgunPellet( origin, end, ent, i < 6 );
+		damage = ShotgunPellet( origin, end, ent, i < 6, NULL );
 		total += damage;
 		if ( damage ) {
 			// one overall hit for the blast, one weapon hit for each pellet
@@ -504,6 +509,162 @@ static void weapon_supershotgun_fire( gentity_t *ent ) {
 	tent->s.otherEntityNum = ent->s.number;
 
 	ShotgunPattern( tent->s.pos.trBase, tent->s.origin2, ent );
+}
+
+
+/*
+================
+QC_ShotgunBlast
+
+The Quake Champions Shotgun (WP_BFG slot) and Super Shotgun (WP_SHOTGUN):
+16 pellets of g_damage_sg on rings of 1, 3, 5 and 7 (BG_QCShotgunOffset),
+QC_SHOTGUN_SPREAD wide and QC_SHOTGUN_NEAR_SPREAD apart at the muzzle, upright
+on screen (BG_QCShotgunAxes), with
+g_damage_sg_falloff every g_range_sg_falloff.  The close range bonus is
+shared by the pellets that hit: the Shotgun adds 10 within 128 units, the
+Super Shotgun 40 within 200 units, fading out at 400.  The cgame traces the
+same pattern from the EV_SHOTGUN event.
+================
+*/
+static void QC_ShotgunBlast( gentity_t *ent, qboolean super ) {
+	gentity_t	*tent;
+	gclient_t	*client = ent->client;
+	vec3_t		aim, side, lift, start, end, travel;
+	float		across, along, distance;
+	int			i, j, damage, total = 0, victim, bonus;
+	int			hits[MAX_CLIENTS];
+	qboolean	hitClient = qfalse;
+
+	tent = G_TempEntity( muzzle, EV_SHOTGUN );
+	for ( i = 0; i < 3; i++ ) {
+		tent->s.origin2[i] = (float)(int)(float)( (double)forward[i] * 4096.0 + muzzle[i] );
+	}
+	tent->s.eventParm = rand() & 255;
+	tent->s.otherEntityNum = ent->s.number;
+
+	VectorSubtract( tent->s.origin2, tent->s.pos.trBase, aim );
+	VectorNormalize( aim );
+	BG_QCShotgunAxes( aim, side, lift );		// upright on screen, as the cgame draws it
+
+	memset( hits, 0, sizeof( hits ) );
+	G_DoTimeShiftFor( ent );
+	for ( i = 0; i < QC_SHOTGUN_PELLETS; i++ ) {
+		BG_QCShotgunOffset( i, &across, &along );
+		for ( j = 0; j < 3; j++ ) {
+			start[j] = tent->s.pos.trBase[j] + ( side[j] * across + lift[j] * along ) * QC_SHOTGUN_NEAR_SPREAD;
+			end[j] = tent->s.pos.trBase[j] + aim[j] * QC_SHOTGUN_RANGE
+				+ ( side[j] * across + lift[j] * along ) * ( QC_SHOTGUN_SPREAD * QC_SHOTGUN_RANGE / 8192.0f );
+		}
+		victim = -1;
+		damage = ShotgunPellet( start, end, ent, qtrue, &victim );
+		total += damage;
+		if ( damage ) {
+			if ( !hitClient ) {
+				hitClient = qtrue;
+				client->accuracy_hits++;
+			}
+			client->stats.weaponHits[ent->s.weapon]++;
+			if ( victim >= 0 && victim < MAX_CLIENTS ) {
+				hits[victim]++;
+			}
+		}
+	}
+	G_UndoTimeShiftFor( ent );
+
+	for ( i = 0; i < level.maxclients; i++ ) {
+		gentity_t *target = &g_entities[i];
+
+		if ( !hits[i] || !target->inuse || !target->client || target->health <= 0 ) {
+			continue;
+		}
+		VectorSubtract( target->r.currentOrigin, muzzle, travel );
+		distance = VectorLength( travel );
+		if ( super ) {
+			bonus = distance <= 200.0f ? 40 : distance >= 400.0f ? 0 : (int)( 40.0f * ( 400.0f - distance ) / 200.0f );
+		} else {
+			bonus = distance <= 128.0f ? 10 : 0;
+		}
+		bonus = (int)( bonus * hits[i] / (float)QC_SHOTGUN_PELLETS * s_quadFactor );
+		if ( bonus > 0 ) {
+			G_Damage( target, ent, ent, forward, target->r.currentOrigin, bonus, DAMAGE_NO_KNOCKBACK, MOD_SHOTGUN );
+			total += bonus;
+		}
+	}
+
+	client->ps.generic1 = ( client->ps.generic1 & 0x3f ) | ( G_HitTier( total ) << 6 );
+	if ( g_damagePlums.integer ) {
+		for ( i = 0; i < level.maxclients; i++ ) {
+			gentity_t *target = &g_entities[i];
+
+			if ( target->inuse && target->client && client->shotgunDamage[i] ) {
+				vec3_t at;
+
+				VectorCopy( target->client->ps.origin, at );
+				at[2] += 32;
+				G_DamagePlum( ent, at, client->shotgunDamage[i], WP_SHOTGUN );
+				client->shotgunDamage[i] = 0;
+			}
+		}
+	}
+}
+
+// Follow the shooter's aim for each bolt. A released trigger finishes its burst.
+void G_RunTriboltBurst( gentity_t *ent ) {
+	gclient_t *cl = ent->client;
+	if ( !cl->triboltNext ) return;
+	if ( ent->health <= 0 || cl->ps.weapon != WP_GRENADE_LAUNCHER || cl->sess.sessionTeam == TEAM_SPECTATOR ) {
+		cl->triboltNext = 0;
+		return;
+	}
+	while ( cl->triboltNext ) {
+		int lane = cl->triboltNext - 1;
+		int due = cl->triboltStart + BG_TriboltDelay( lane );
+		vec3_t dir;
+		gentity_t *bolt;
+		if ( level.time < due ) break;
+		CalcMuzzlePoint( ent );
+		VectorCopy( forward, dir );	// each bolt straight down the crosshair, no fan
+		cl->stats.weaponShots[WP_GRENADE_LAUNCHER]++;
+		G_StatsSteamShots( ent, WP_GRENADE_LAUNCHER, 1 );
+		bolt = fire_qc_bolt( ent, muzzle, dir );
+		bolt->s.pos.trTime -= level.time - due;
+		bolt->nextthink = due + QC_BOLT_FUSE;
+		bolt->damage = (int)(bolt->damage * cl->triboltDamageScale);
+		bolt->splashDamage = (int)(bolt->splashDamage * cl->triboltDamageScale);
+		if ( g_debugDamage.integer ) G_Printf( "TriBolt exit %d start %d due %d tick %d\n", lane, cl->triboltStart, due, level.time );
+		cl->triboltNext = lane + 1 < QC_BOLT_COUNT ? lane + 2 : 0;
+	}
+}
+
+static void QC_TriboltFire( gentity_t *ent ) {
+	ent->client->triboltStart = level.time;
+	ent->client->triboltNext = 1;
+	ent->client->triboltDamageScale = s_quadFactor;
+	G_RunTriboltBurst( ent );
+}
+
+/* The QC arsenal on the reused slots; qfalse leaves the stock weapon. */
+static qboolean QC_FireWeapon( gentity_t *ent ) {
+	gentity_t *m;
+
+	switch ( ent->s.weapon ) {
+	case WP_BFG:
+		QC_ShotgunBlast( ent, qfalse );
+		return qtrue;
+	case WP_SHOTGUN:
+		QC_ShotgunBlast( ent, qtrue );
+		return qtrue;
+	case WP_NAILGUN:
+		m = fire_qc_nail( ent, muzzle, forward );
+		m->damage = (int)( m->damage * s_quadFactor );
+		m->splashDamage = (int)( m->splashDamage * s_quadFactor );
+		return qtrue;
+	case WP_GRENADE_LAUNCHER:
+		QC_TriboltFire( ent );
+		return qtrue;
+	default:
+		return qfalse;	// the Super Nailgun is the plasma gun with QC values
+	}
 }
 
 
@@ -613,7 +774,7 @@ void weapon_railgun_fire( gentity_t *ent ) {
 	mod = MOD_RAILGUN;
 
 	for ( i = 0; i < 3; i++ ) {
-		end[i] = (float)( forward[i] * 8192.0 + muzzle[i] );
+		end[i] = (float)( forward[i] * ( g_qcMode.integer ? QC_HITSCAN_RANGE : 8192.0 ) + muzzle[i] );
 	}
 
 	if ( g_railJump.integer && ent->client ) {
@@ -639,15 +800,12 @@ void weapon_railgun_fire( gentity_t *ent ) {
 	hits = 0;
 	passent = ent->s.number;
 	do {
-		if ( g_playerCylinders.integer ) {
-			trap_TraceCapsule( &trace, muzzle, NULL, NULL, end, passent, mask );
-		} else {
-			trap_Trace( &trace, muzzle, NULL, NULL, end, passent, mask );
-		}
+		G_ShotTrace( &trace, muzzle, NULL, NULL, end, passent, mask, ent, g_playerCylinders.integer != 0 );
 		if ( trace.entityNum >= ENTITYNUM_MAX_NORMAL ) {
 			break;
 		}
 		traceEnt = &g_entities[ trace.entityNum ];
+		const qboolean hitSentry = G_IsHostileSentry( traceEnt, ent );
 		if ( traceEnt->takedamage ) {
 			client = traceEnt->client;
 #ifdef MISSIONPACK
@@ -693,8 +851,8 @@ void weapon_railgun_fire( gentity_t *ent ) {
 				G_Damage( traceEnt, ent, ent, forward, trace.endpos, damage, 0, mod );
 			}
 		}
-		if ( trace.contents & CONTENTS_SOLID ) {
-			break;		// we hit something solid enough to stop the beam
+		if ( hitSentry || ( trace.contents & CONTENTS_SOLID ) ) {
+			break;		// stop on the world or a hostile turret
 		}
 		// unlink this entity, so the next trace will go past it
 		trap_UnlinkEntity( traceEnt );
@@ -878,7 +1036,7 @@ void Weapon_LightningFire( gentity_t *ent ) {
 			int cells = ent->client->ps.ammo[WP_LIGHTNING];
 			double energy;
 			if ( !cells ) return;
-			cells = g_infiniteAmmo.integer || cells == -1 ? bg_weaponMaxAmmo[WP_LIGHTNING] : cells + 1;
+			cells = g_infiniteAmmo.integer || cells == -1 ? BG_WeaponMaxAmmo( WP_LIGHTNING ) : cells + 1;
 			SnapVectorTowards( muzzle, ent->s.origin );
 			tent = G_TempEntity( muzzle, EV_LIGHTNING_DISCHARGE );
 			tent->s.eventParm = cells;
@@ -893,11 +1051,7 @@ void Weapon_LightningFire( gentity_t *ent ) {
 		// unlagged
 		G_DoTimeShiftFor( ent );
 
-		if ( g_playerCylinders.integer ) {
-			trap_TraceCapsule( &tr, muzzle, vec3_origin, vec3_origin, end, passent, mask );
-		} else {
-			trap_Trace( &tr, muzzle, NULL, NULL, end, passent, mask );
-		}
+		G_ShotTrace( &tr, muzzle, NULL, NULL, end, passent, mask, ent, g_playerCylinders.integer != 0 );
 
 		// unlagged
 		G_UndoTimeShiftFor( ent );
@@ -1049,7 +1203,7 @@ qboolean LogAccuracyHit( gentity_t *target, gentity_t *attacker ) {
 FireWeapon
 ===============
 */
-void FireWeapon( gentity_t *ent ) {
+void FireWeapon( gentity_t *ent, qboolean hmgZoom ) {
 	gclient_t *client = ent->client;
 
 	// quad, or the doubler's one and a half
@@ -1064,11 +1218,17 @@ void FireWeapon( gentity_t *ent ) {
 	// track shots taken for accuracy tracking.  Grapple is not a weapon and gauntet is just not tracked;
 	// the weapon's own count takes every shotgun pellet and nail (retail qagamex86 0x1006f2e4)
 	if ( ent->s.weapon != WP_GRAPPLING_HOOK && ent->s.weapon != WP_GAUNTLET && ent->s.weapon != WP_NUM_WEAPONS ) {
-		if ( ent->s.weapon == WP_SHOTGUN ) {
+		if ( g_qcMode.integer && ( ent->s.weapon == WP_SHOTGUN || ent->s.weapon == WP_BFG ) ) {
+			client->accuracy_shots++;
+			client->stats.weaponShots[ent->s.weapon] += QC_SHOTGUN_PELLETS;
+			G_StatsSteamShots( ent, ent->s.weapon, QC_SHOTGUN_PELLETS );
+		} else if ( g_qcMode.integer && ent->s.weapon == WP_GRENADE_LAUNCHER ) {
+			client->accuracy_shots++;
+		} else if ( ent->s.weapon == WP_SHOTGUN ) {
 			client->accuracy_shots++;
 			client->stats.weaponShots[WP_SHOTGUN] += SHOTGUN_PELLETS;
 			G_StatsSteamShots( ent, WP_SHOTGUN, SHOTGUN_PELLETS );
-		} else if ( ent->s.weapon == WP_NAILGUN ) {
+		} else if ( ent->s.weapon == WP_NAILGUN && !g_qcMode.integer ) {
 			client->accuracy_shots += g_nailcount.integer;
 			client->stats.weaponShots[WP_NAILGUN] += g_nailcount.integer;
 			G_StatsSteamShots( ent, WP_NAILGUN, g_nailcount.integer );
@@ -1084,6 +1244,10 @@ void FireWeapon( gentity_t *ent ) {
 
 	// fire the specific weapon
 	G_BeginLagHax(ent);
+	if ( g_qcMode.integer && QC_FireWeapon( ent ) ) {
+		G_EndLagHax();
+		return;
+	}
 	switch( ent->s.weapon ) {
 	case WP_GAUNTLET:
 		Weapon_Gauntlet( ent );
@@ -1096,10 +1260,14 @@ void FireWeapon( gentity_t *ent ) {
 		break;
 	case WP_MACHINEGUN:
 		Bullet_Fire( ent, (float)(int)( ( ( client->ps.pm_flags & PMF_DUCKED ) ? g_ironsights_mg.value : 1.0f )
-			* (double)MACHINEGUN_SPREAD ), (int)g_damage_mg.value, MOD_MACHINEGUN );
+			* (double)( g_qcMode.integer ? QC_MG_SPREAD : MACHINEGUN_SPREAD ) ), (int)g_damage_mg.value, MOD_MACHINEGUN );
 		break;
 	case WP_HEAVY_MACHINEGUN:
-		Bullet_Fire( ent, HMG_SPREAD, (int)g_damage_hmg.value, MOD_HMG );
+		if ( g_qcMode.integer && hmgZoom ) {
+			Bullet_Fire( ent, 0.0f, QC_HMG_ZOOM_DAMAGE, MOD_HMG );
+		} else {
+			Bullet_Fire( ent, g_qcMode.integer ? QC_HMG_SPREAD : HMG_SPREAD, (int)g_damage_hmg.value, MOD_HMG );
+		}
 		break;
 	case WP_GRENADE_LAUNCHER:
 		weapon_grenadelauncher_fire( ent );

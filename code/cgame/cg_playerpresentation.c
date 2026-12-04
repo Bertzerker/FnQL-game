@@ -214,14 +214,25 @@ Adds a piece with modifications or duplications for powerups
 Also called by CG_Missile for quad rockets, but nobody can tell...
 ===============
 */
+qboolean CG_PlayerHasCloakShader(const entityState_t *state) {
+	return (state->powerups & (1 << PW_INVIS)) ||
+		(cg_testLocalCloak.integer && state->eType == ET_PLAYER && state->number == cg.clientNum);
+}
+
 void CG_AddRefEntityWithPowerups( refEntity_t *ent, entityState_t *state, int team ) {
+	// Visor's Recon: the part's outline through walls, before any powerup
+	// pass changes the shader of *ent
+	if ( state->eType == ET_PLAYER ) {
+		CG_AfterliveSightOutline( ent, state->clientNum );
+		CG_WarpathDemonShell( ent, state->clientNum );	// Warpath's demon
+	}
 
 	// Retail 10041878: the local client retains normal body rendering;
 	// other owners use a single no-clip pass ahead of all powerup materials.
 	if (cgs.noPlayerClipPresentation && state->clientNum != cg.clientNum && cgs.media.noPlayerClipShader) {
 		ent->customShader = cgs.media.noPlayerClipShader;
 		trap_R_AddRefEntityToScene(ent);
-	} else if ( state->powerups & ( 1 << PW_INVIS ) ) {
+	} else if ( CG_PlayerHasCloakShader(state) ) {
 		ent->customShader = cgs.media.invisShader;
 		trap_R_AddRefEntityToScene( ent );
 	} else {
@@ -272,10 +283,18 @@ void CG_AddRefEntityWithPowerups( refEntity_t *ent, entityState_t *state, int te
 void CG_AddWeaponWithPowerups(refEntity_t *gun, const entityState_t *state) {
 	int viewedClient = cg.snap ? cg.snap->ps.clientNum : cg.clientNum;
 	qhandle_t replacement = 0;
+	if (state->eType == ET_PLAYER) {
+		CG_AfterliveSightOutline(gun, state->clientNum);
+		CG_WarpathDemonShell(gun, state->clientNum);
+	}
 	if (cgs.noPlayerClipPresentation && state->clientNum != viewedClient) {
 		replacement = cgs.media.noPlayerClipShader;
 	}
-	if (!replacement && (state->powerups & (1 << PW_INVIS))) replacement = cgs.media.invisShader;
+	if (!replacement && CG_PlayerHasCloakShader(state)) replacement = cgs.media.invisShader;
+	if (!replacement && state->clientNum >= 0 && state->clientNum < MAX_CLIENTS &&
+	    cgs.clientinfo[state->clientNum].cloakedWeapon) {
+		replacement = cgs.media.invisShader;
+	}
 	if (!replacement && state->clientNum == viewedClient && cg_drawGun.integer == 3) {
 		replacement = cgs.media.ghostWeaponShader;
 	}

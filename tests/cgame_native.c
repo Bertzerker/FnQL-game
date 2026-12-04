@@ -12,6 +12,7 @@ or (at your option) any later version.
 /* Exercise the production adapter without graphics, assets, or user input. */
 #include "../code/cgame/cg_local.h"
 #include "../code/cgame/cg_native.h"
+#include "../code/game/bg_fnql_ext.h"
 #include "../code/game/fnql_module.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,8 @@ static int QDECL Muted(unsigned low, unsigned high) {
 extern const fnqlModuleInfo_t *QDECL FnQL_GetModuleInfo(void);
 cg_t cg;
 cgs_t cgs;
+static unsigned extensions;
+unsigned CG_FnQLExtensions(void) { return extensions; }
 static int calls, weaponValue, primaryValue, fovValue, killAll, frameClear;
 static float sensitivityValue;
 static snapshot_t supplied;
@@ -260,6 +263,17 @@ int main(void) {
     trap_SetUserCmdValue(5,0.625f); CHECK(weaponValue == 5 && primaryValue == 0 && sensitivityValue == 0.625f && fovValue == 103);
     cg.weaponPrimary = WP_RAILGUN;
     trap_SetUserCmdValue(5,0.625f); CHECK(primaryValue == WP_RAILGUN);
+    cgs.qcMode = cg.zoomed = qtrue;
+    trap_SetUserCmdValue(WP_HEAVY_MACHINEGUN,1); CHECK(primaryValue == WP_RAILGUN);
+    extensions = FNQL_EXT_HMG_ZOOM;
+    trap_SetUserCmdValue(WP_HEAVY_MACHINEGUN,1); CHECK(primaryValue == (WP_RAILGUN | QC_CMD_HMG_ZOOM));
+    trap_SetUserCmdValue(WP_MACHINEGUN,1); CHECK(primaryValue == WP_RAILGUN);
+    cg.zoomed = qfalse;
+    trap_SetUserCmdValue(WP_HEAVY_MACHINEGUN,1); CHECK(primaryValue == WP_RAILGUN);
+    cg.zoomed = qtrue;
+    cgs.qcMode = qfalse;
+    trap_SetUserCmdValue(WP_HEAVY_MACHINEGUN,1); CHECK(primaryValue == WP_RAILGUN);
+    cg.zoomed = qfalse;
     cg.weaponPrimary = MAX_WEAPONS;
     trap_SetUserCmdValue(5,0.625f); CHECK(primaryValue == WP_NONE);
     cg.weaponPrimary = -1;

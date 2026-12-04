@@ -585,6 +585,8 @@ qboolean CG_QL_EntityEvent(centity_t *cent) {
         /* Retail 0x1001c007/054: four variants, body channel, cg_footsteps. */
         if (cg_footsteps.integer) {
             int surface = kind == EV_FOOTSTEP_WOOD;
+            sfxHandle_t step = CG_QCActionSound(event->number, QCS_STEP);
+            if (step) trap_S_StartSound(NULL, event->number, CHAN_AUTO, step);
             trap_S_StartSound(NULL, event->number, CHAN_BODY, surfaceSteps[surface][rand() & 3]);
         }
         return qtrue;

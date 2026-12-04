@@ -941,6 +941,10 @@ void Cmd_Give_f( gentity_t *ent )
 	if (give_all || Q_stricmp(name, "weapons") == 0)
 	{
 		ent->client->ps.stats[STAT_WEAPONS] = 0xfffe;
+		if ( g_qcMode.integer ) {
+			ent->client->ps.stats[STAT_WEAPONS] &= ~((1 << WP_CHAINGUN) | (1 << WP_PROX_LAUNCHER));
+			BG_QCMergeWeaponFamilies( &ent->client->ps );
+		}
 		if (!give_all)
 			return;
 	}
@@ -948,6 +952,7 @@ void Cmd_Give_f( gentity_t *ent )
 	if (give_all || Q_stricmp(name, "ammo") == 0)
 	{
 		for ( i = 0 ; i < MAX_WEAPONS ; i++ ) {
+			if ( g_qcMode.integer && G_QCAmmoWeapon( &ent->client->ps, i ) != i ) continue;
 			if ( ent->client->ps.ammo[i] != -1 ) {
 				ent->client->ps.ammo[i] = 999;
 			}
@@ -989,7 +994,7 @@ void Cmd_Give_f( gentity_t *ent )
 	// spawn a specific item right on the player
 	if ( !give_all ) {
 		it = BG_FindItem (name);
-		if (!it) {
+		if ( !it || ( !g_qcMode.integer && it->giType == IT_HEALTH && it->giTag == HEALTH_TIER_SPECIAL ) ) {
 			return;
 		}
 
@@ -2559,6 +2564,55 @@ void ClientCommand( int clientNum ) {
 			}
 		}
 		return;	// not fully in game yet
+	}
+
+	if ( g_afterliveClasses.integer && !Q_stricmp( cmd, "classinfo" ) ) {
+		G_AfterliveClassInfo( ent );
+		return;
+	}
+	if ( g_afterliveClasses.integer &&
+		( !Q_stricmp( cmd, "ability" ) || !Q_stricmp( cmd, "ability_status" ) ) ) {
+		const afterliveClass_t *cls = G_AfterliveClass( ent );
+		const qboolean statusOnly = !Q_stricmp( cmd, "ability_status" );
+		if ( cls && cls->active == AL_ACTIVE_PEEKER ) {
+			G_PeekerCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_RECON ) {
+			G_AfterliveReconCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_ACID ) {
+			G_AfterliveAcidCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_GRENADES ) {
+			G_AfterliveGrenadeCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_GHOST ) {
+			G_AfterliveGhostCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_RUSH ) {
+			G_AfterliveRushCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_BARRIER ) {
+			G_ClutchCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_TURRET ) {
+			G_AfterliveTurretCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_DUAL ) {
+			G_AfterliveDualCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_BERSERK ) {
+			G_AfterliveBerserkCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_TOTEM ) {
+			G_AfterliveTotemCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_HOOK ) {
+			G_AfterliveHookCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_INJECTION ) {
+			G_AfterliveInjectCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_FLAME ) {
+			G_AfterliveFlameCommand( ent, statusOnly );
+		} else if ( cls && cls->active == AL_ACTIVE_TRAIL ) {
+			G_AfterliveTrailCommand( ent, statusOnly );
+		} else {
+			G_AfterliveAbilityCommand( ent, statusOnly );
+		}
+		return;
+	}
+
+	// Warpath path tools and info (g_warpath.c)
+	if ( G_WarpathCommand( ent, cmd ) ) {
+		return;
 	}
 
 	// FnQL extension commands, from negotiated clients only (not retail)

@@ -1385,6 +1385,11 @@ void CG_OwnerDraw(float x, float y, float w, float h, float text_x, float text_y
     return;
   }
   if (CG_DrawEndVote(ownerDraw,x,y,w,h,align,scale,color,textStyle)) return;
+  if (ownerDraw == CG_AFTERLIVE_ABILITY) {
+    // the widget is 38 units across at scale 1: it fills the smaller side
+    CG_DrawAfterliveAbility(x + 0.5f * w, y + 0.5f * h, (w < h ? w : h) / 38.0f, color[3] > 0 ? color[3] : 1.0f);
+    return;
+  }
 
   rect.x = x;
   rect.y = y;

@@ -96,7 +96,7 @@ int CG_DrawItemPickups(int y) {
         x += 24;
     }
     if (flags & 2) {
-        const char *text = bg_itemlist[item].pickup_name;
+        const char *text = cg.itemPickupStroyent ? "Stroyent Cell" : bg_itemlist[item].pickup_name;
         CG_Text_Paint((float)x, (float)(CG_Text_HeightInFont(text, 1, 0.28f, 0) + y), 0.28f, color, text, 0, 0, 0);
         x += CG_Text_WidthInFont(text, 1, 0.28f, 0) + 8;
     }

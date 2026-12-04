@@ -112,7 +112,7 @@ static void TestHandshake( void ) {
 	clients[2].pers.connected = CON_CONNECTING;
 	// answer during connect: the hello waits for ClientBegin
 	G_FnQLExtUserinfo( 2, "\\name\\fnql\\fnql_cg\\1" );
-	CHECK( G_FnQLExtensions( 2 ) == FNQL_EXT_SUPPORTED );
+	CHECK( G_FnQLExtensions( 2 ) == FNQL_EXT_HELLO );
 	CHECK( sends == 0 );
 	clients[2].pers.connected = CON_CONNECTED;
 	G_FnQLExtBegin( 2 );
@@ -124,7 +124,7 @@ static void TestHandshake( void ) {
 	CHECK( sends == 1 );
 	// a newer protocol offer is answered at ours
 	G_FnQLExtUserinfo( 2, "\\fnql_cg\\7" );
-	CHECK( G_FnQLExtensions( 2 ) == FNQL_EXT_SUPPORTED && sends == 1 );
+	CHECK( G_FnQLExtensions( 2 ) == FNQL_EXT_HELLO && sends == 1 );
 	// the ack confirms only the exact enabled set
 	argv[0] = FNQL_EXT_CMD_ACK; argv[1] = "1"; argv[2] = "0x2";
 	CHECK( G_FnQLExtCommand( &g_entities[2], FNQL_EXT_CMD_ACK ) );
@@ -136,6 +136,25 @@ static void TestHandshake( void ) {
 	// other clients stay off the channel
 	clients[3].pers.connected = CON_CONNECTED;
 	CHECK( G_FnQLExtBroadcast( FNQL_EXT_HELLO, "fnql_test" ) == 1 && lastClient == 2 );
+	CHECK( !G_FnQLExtSend( 2, FNQL_EXT_AFTERLIVE, "afterlive_sight 0" ) );
+	G_FnQLExtUserinfo( 2, "\\fnql_cg\\1\\fnql_al\\1" );
+	CHECK( G_FnQLExtensions( 2 ) == (FNQL_EXT_HELLO | FNQL_EXT_AFTERLIVE) );
+	CHECK( !G_FnQLExtSend( 2, FNQL_EXT_AFTERLIVE, "afterlive_sight 0" ) );
+	argv[2] = "3";
+	CHECK( G_FnQLExtCommand( &g_entities[2], FNQL_EXT_CMD_ACK ) );
+	CHECK( G_FnQLExtSend( 2, FNQL_EXT_AFTERLIVE, "afterlive_sight 0" ) && lastClient == 2 );
+	CHECK( !G_FnQLExtSend( 3, FNQL_EXT_AFTERLIVE, "afterlive_sight 0" ) );
+	CHECK( !G_FnQLExtSend( 2, FNQL_EXT_HUD, "afterlive_hud 4 9000 4" ) );
+	G_FnQLExtUserinfo( 2, "\\fnql_cg\\1\\fnql_al\\1\\fnql_alhud\\1" );
+	CHECK( G_FnQLExtensions( 2 ) == ( FNQL_EXT_HELLO | FNQL_EXT_AFTERLIVE | FNQL_EXT_HUD ) );
+	CHECK( !G_FnQLExtSend( 2, FNQL_EXT_HUD, "afterlive_hud 4 9000 4" ) );
+	argv[2] = "7";
+	CHECK( G_FnQLExtCommand( &g_entities[2], FNQL_EXT_CMD_ACK ) );
+	CHECK( G_FnQLExtSend( 2, FNQL_EXT_HUD, "afterlive_hud 4 9000 4" ) && lastClient == 2 );
+	G_FnQLExtUserinfo( 2, "\\fnql_cg\\1\\fnql_al\\1\\fnql_alhud\\1\\fnql_hmgzoom\\1" );
+	CHECK( G_FnQLExtensions( 2 ) == FNQL_EXT_SUPPORTED && !clients[2].pers.fnqlExtConfirmed );
+	argv[2] = "15";
+	CHECK( G_FnQLExtCommand( &g_entities[2], FNQL_EXT_CMD_ACK ) && clients[2].pers.fnqlExtConfirmed );
 	// withdrawing the answer closes the channel
 	G_FnQLExtUserinfo( 2, "\\name\\fnql" );
 	CHECK( G_FnQLExtensions( 2 ) == 0 && !clients[2].pers.fnqlExtConfirmed );

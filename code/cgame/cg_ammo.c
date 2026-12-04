@@ -9,7 +9,7 @@ static int CG_SelectedAmmoWarning(const playerState_t *ps) {
     float fraction = cg_lowAmmoWarningPercentile.value;
     if (!ps || ps->weapon <= WP_NONE || ps->weapon >= WP_NUM_WEAPONS) return 0;
     ammo = ps->ammo[ps->weapon];
-    capacity = bg_weaponMaxAmmo[ps->weapon];
+    capacity = BG_WeaponMaxAmmo( ps->weapon );
     if (ammo < 0 || capacity <= 0) return 0;
     if (fraction != fraction) fraction = 0.20f;
     if (fraction < 0.01f) fraction = 0.01f;

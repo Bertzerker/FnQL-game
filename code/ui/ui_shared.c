@@ -3346,6 +3346,7 @@ static bind_t g_bindings[] =
 	{"+button4", -1, -1, -1, -1},
 	{"messagemode3", -1, -1, -1, -1},
 	{"messagemode4", -1, -1, -1, -1},
+	{"+afterliveability", -1, -1, -1, -1},
 };
 
 typedef char bindKeyCheck[(K_MOUSE1 == 178 && K_F3 == 147 && K_KP_INS == 170 && K_KP_HOME == 160 && K_UPARROW == 132) ? 1 : -1];
@@ -3530,7 +3531,7 @@ void BindingFromName(const char *cvar) {
 			return;
 		}
 	}
-	strcpy(g_nameBind1, "???");
+	strcpy(g_nameBind1, !Q_stricmp(cvar, "+afterliveability") ? "UNBOUND" : "???");
 }
 
 void Item_Slider_Paint(itemDef_t *item) {

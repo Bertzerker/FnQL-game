@@ -299,10 +299,22 @@ Svcmd_EntityList_f
 void	Svcmd_EntityList_f (void) {
 	int			e;
 	gentity_t		*check;
+	char		arg[32];
+	qboolean	pickups;
+
+	trap_Argv( 1, arg, sizeof(arg) );
+	pickups = !Q_stricmp( arg, "pickups" );
 
 	check = g_entities;
 	for (e = 0; e < level.num_entities ; e++, check++) {
 		if ( !check->inuse ) {
+			continue;
+		}
+		if ( pickups ) {
+			if ( check->s.eType == ET_ITEM && check->item && !(check->flags & FL_DROPPED_ITEM) ) {
+				G_Printf( "pickup %s %.3f %.3f %.3f\n", check->classname,
+					check->r.currentOrigin[0], check->r.currentOrigin[1], check->r.currentOrigin[2] );
+			}
 			continue;
 		}
 		G_Printf("%3i:", e);

@@ -30,12 +30,26 @@ the answer from any other.
 */
 void CG_FnQLExtInit( void ) {
 	const char *announced = Info_ValueForKey( CG_ConfigString( CS_SERVERINFO ), FNQL_EXT_SERVERINFO_KEY );
+	const qboolean hasFnQL = announced[0] != '\0';
+
+	const char *afterlive = hasFnQL &&
+		atoi( Info_ValueForKey( CG_ConfigString( CS_SERVERINFO ), "g_afterliveClasses" ) ) ? "1" : "";
 
 	cgFnQLExtensions = 0;
 	cgFnQLServerVersion[0] = '\0';
 	// a temp userinfo cvar: never archived, sent only while set
 	trap_Cvar_Register( NULL, FNQL_EXT_USERINFO_KEY, "", CVAR_USERINFO | CVAR_TEMP );
-	trap_Cvar_Set( FNQL_EXT_USERINFO_KEY, announced[0] ? va( "%i", FNQL_EXT_PROTOCOL ) : "" );
+	trap_Cvar_Set( FNQL_EXT_USERINFO_KEY, hasFnQL ? va( "%i", FNQL_EXT_PROTOCOL ) : "" );
+	trap_Cvar_Register( NULL, FNQL_EXT_AFTERLIVE_KEY, "", CVAR_USERINFO | CVAR_TEMP );
+	trap_Cvar_Set( FNQL_EXT_AFTERLIVE_KEY, afterlive );
+	trap_Cvar_Register( NULL, FNQL_EXT_HUD_KEY, "", CVAR_USERINFO | CVAR_TEMP );
+	trap_Cvar_Set( FNQL_EXT_HUD_KEY, afterlive );
+	trap_Cvar_Register( NULL, FNQL_EXT_HMG_ZOOM_KEY, "", CVAR_USERINFO | CVAR_TEMP );
+	trap_Cvar_Set( FNQL_EXT_HMG_ZOOM_KEY, hasFnQL && cgs.qcMode ? "1" : "" );
+	// after a vid_restart the userinfo is unchanged and no new hello comes
+	if ( hasFnQL ) {
+		trap_SendClientCommand( FNQL_EXT_CMD_RESEND );
+	}
 }
 
 /*
@@ -49,6 +63,9 @@ even in the connect packet.
 void CG_FnQLExtShutdown( void ) {
 	cgFnQLExtensions = 0;
 	trap_Cvar_Set( FNQL_EXT_USERINFO_KEY, "" );
+	trap_Cvar_Set( FNQL_EXT_AFTERLIVE_KEY, "" );
+	trap_Cvar_Set( FNQL_EXT_HUD_KEY, "" );
+	trap_Cvar_Set( FNQL_EXT_HMG_ZOOM_KEY, "" );
 }
 
 /*

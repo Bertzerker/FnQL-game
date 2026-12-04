@@ -101,14 +101,27 @@ CG_EntityEffects
 Add continuous entity effects, like local entity emission and lighting
 ==================
 */
-static void CG_EntityEffects( const centity_t *cent ) {
+static void CG_EntityEffects( centity_t *cent ) {
 
 	// update sound origins
 	CG_SetEntitySoundPosition( cent );
+	if (cent->currentState.eType == ET_PLAYER && !(cent->currentState.eFlags & EF_DEAD)
+		&& (unsigned)cent->currentState.number < MAX_CLIENTS)
+		cg_entities[cent->currentState.number].qcDeathVoicePlayed = qfalse;
 
 	// add loop sound: retail 0x10015500 adds it only with s_ambient, through
 	// its one looping-sound import
-	if ( cent->currentState.loopSound && s_ambient.integer ) {
+	int loop = cent->currentState.loopSound;
+	const char *qcLoop = NULL;
+	if (cgs.qcActive && loop > 0 && loop < MAX_SOUNDS) {
+		const char *path = CG_ConfigString(CS_SOUNDS + loop);
+		if (!strncmp(path, "sound/qc/", 9)) qcLoop = path;
+	}
+	if (cg_debugEvents.integer > 1 && cent->qcDebugLoop != (qcLoop ? loop : 0)) {
+		CG_Printf("QC loop %i %s\n", cent->currentState.number, qcLoop ? qcLoop : "off");
+		cent->qcDebugLoop = qcLoop ? loop : 0;
+	}
+	if ( loop && (s_ambient.integer || qcLoop) ) {
 		trap_S_AddLoopingSound( cent->currentState.number, cent->lerpOrigin, vec3_origin,
 			cgs.gameSounds[ cent->currentState.loopSound ] );
 	}
@@ -141,7 +154,9 @@ static void CG_General( const centity_t *cent ) {
 	const entityState_t	*s1;
 
 	s1 = &cent->currentState;
+	if (cg.afterlivePeekerNum && s1->number == cg.afterlivePeekerNum) return;
 	if (CG_DrawRacePoint(cent)) return;
+	if (CG_DrawDomPoint(cent)) return;
 
 	// No model, or invalid native input: never index outside gameModels.
 	if (s1->modelindex <= 0 || s1->modelindex >= MAX_MODELS) {
@@ -155,11 +170,29 @@ static void CG_General( const centity_t *cent ) {
 	ent.frame = s1->frame;
 	ent.oldframe = ent.frame;
 	ent.backlerp = 0;
+	if (s1->generic1 == AFTERLIVE_PILOTED_PEEKER) {
+		// The IQM hover clip loops every 32 samples at 20 Hz. Use the
+		// launch timestamp so the 31 -> 0 blend also spans one sample.
+		int elapsed = cg.time - (s1->time - PEEKER_FLIGHT_MSEC);
+		if (elapsed < 0) elapsed = 0;
+		ent.oldframe = (elapsed / 50) % 32;
+		ent.frame = (ent.oldframe + 1) % 32;
+		ent.backlerp = 1.0f - (elapsed % 50) / 50.0f;
+	}
+	if ( s1->generic1 == AFTERLIVE_TURRET_MODEL && cent->interpolate &&
+		 cent->nextState.generic1 == AFTERLIVE_TURRET_MODEL &&
+		 cent->nextState.modelindex == s1->modelindex ) {
+		ent.frame = cent->nextState.frame;
+		ent.backlerp = 1.0f - cg.frameInterpolation;
+	}
 
 	VectorCopy( cent->lerpOrigin, ent.origin);
 	VectorCopy( cent->lerpOrigin, ent.oldorigin);
 
 	ent.hModel = cgs.gameModels[s1->modelindex];
+	if (s1->powerups & (1 << PW_INVIS)) {
+		ent.customShader = cgs.media.invisShader;
+	}
 
 	// player model
 	if (s1->number == cg.snap->ps.clientNum) {
@@ -170,6 +203,15 @@ static void CG_General( const centity_t *cent ) {
 	AnglesToAxis( cent->lerpAngles, ent.axis );
 
 	// add to refresh list
+	if (cg_debugAnim.integer == 4 && s1->generic1 == AFTERLIVE_PILOTED_PEEKER && ent.hModel) {
+		const entityState_t *next = cent->interpolate ? &cent->nextState : s1;
+		CG_Printf("PeekerFlight %d %d %d %.3f %.3f %.3f %.3f %.3f %.5f "
+		          "%.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", cg.time,
+		          ent.oldframe, ent.frame, 1-ent.backlerp, ent.origin[0], ent.origin[1],
+		          ent.origin[2], cent->lerpAngles[YAW], cent->interpolate ? cg.frameInterpolation : 0,
+		          s1->pos.trBase[0], s1->pos.trBase[1], s1->pos.trBase[2], s1->apos.trBase[YAW],
+		          next->pos.trBase[0], next->pos.trBase[1], next->pos.trBase[2], next->apos.trBase[YAW]);
+	}
 	trap_R_AddRefEntityToScene (&ent);
 }
 
@@ -209,6 +251,7 @@ static void CG_Item( centity_t *cent ) {
 	weaponInfo_t	*wi;
 	itemInfo_t		*itemInfo;
 	const char		*flagModel;
+	int				rotation;
 
 	es = &cent->currentState;
 	if ( es->modelindex >= bg_numItems ) {
@@ -218,6 +261,18 @@ static void CG_Item( centity_t *cent ) {
 	// if set to invisible, skip
 	if ( !es->modelindex || ( es->eFlags & EF_NODRAW ) || cent->delaySpawn > cg.time ) {
 		return;
+	}
+	if ( es->generic1 == AFTERLIVE_STROYENT_CELL && es->modelindex2 ) {
+		memset( &ent, 0, sizeof(ent) );
+		ent.hModel = trap_R_RegisterModel( "models/pickups/afterlive/stroyent/stroyent.iqm" );
+		if ( ent.hModel ) {
+			AxisCopy( cg.autoAxis, ent.axis );
+			VectorCopy( cent->lerpOrigin, ent.origin );
+			ent.origin[2] += CG_ItemBobOffset( cg_itemFx.integer, cg.time );
+			VectorCopy( ent.origin, ent.oldorigin );
+			trap_R_AddRefEntityToScene( &ent );
+			return;
+		}
 	}
 
 	itemInfo = &cg_items[ es->modelindex ];
@@ -229,6 +284,14 @@ static void CG_Item( centity_t *cent ) {
 	}
 
 	item = &bg_itemlist[ es->modelindex ];
+	// QC modes: a dropped weapon is the weapon's own IQM as a physics prop
+	if ( cgs.qcMode && es->modelindex2 && item->giType == IT_WEAPON && item->giTag > WP_NONE && item->giTag < WP_NUM_WEAPONS ) {
+		CG_RegisterWeapon( item->giTag );
+		if ( cg_weapons[ item->giTag ].weaponModel ) {
+			CG_AfterLiveItemProp( cent, cg_weapons[ item->giTag ].weaponModel );
+			return;
+		}
+	}
 	if ( item->giType == IT_TEAM ) {
 		// retail 0x100160a7: the last drawn flag position marks its base
 		// (the red, blue and neutral flags only, not skulls)
@@ -268,6 +331,17 @@ static void CG_Item( centity_t *cent ) {
 		return;
 	}
 
+	// Fixed base for a major pickup resting on world geometry.
+	if ( itemInfo->qcPedestal && !es->modelindex2 && es->groundEntityNum == ENTITYNUM_WORLD ) {
+		memset( &ent, 0, sizeof(ent) );
+		ent.hModel = itemInfo->qcPedestal;
+		AxisClear( ent.axis );
+		VectorCopy( cent->lerpOrigin, ent.origin );
+		ent.origin[2] -= 14.75f;
+		VectorCopy( ent.origin, ent.oldorigin );
+		trap_R_AddRefEntityToScene( &ent );
+	}
+
 	// retail 0x10016e5e: cg_itemFx bit 1 bobs every item on one shared cycle
 	cent->lerpOrigin[2] += CG_ItemBobOffset( cg_itemFx.integer, cg.time );
 
@@ -275,7 +349,12 @@ static void CG_Item( centity_t *cent ) {
 
 	// retail 0x10016eb1: cg_itemFx bit 2 rotates at one of two speeds;
 	// without it the model keeps the fixed axis
-	switch ( CG_ItemRotation( cg_itemFx.integer, item ) ) {
+	rotation = CG_ItemRotation( cg_itemFx.integer, item );
+	// the QC pickups are flat: they turn on the slow cycle, the fast one flickers edge-on
+	if ( rotation == 2 && itemInfo->qcModel ) {
+		rotation = 1;
+	}
+	switch ( rotation ) {
 	case 2:
 		VectorCopy( cg.autoAnglesFast, cent->lerpAngles );
 		AxisCopy( cg.autoAxisFast, ent.axis );
@@ -320,7 +399,13 @@ static void CG_Item( centity_t *cent ) {
 	}
 
 	VectorCopy( cent->lerpOrigin, ent.origin);
-	VectorCopy( cent->lerpOrigin, ent.oldorigin);
+	if ( wi ) {
+		int axis;
+		for ( axis = 0; axis < 3; axis++ ) {
+			VectorMA( ent.origin, wi->pickupOffset[axis], ent.axis[axis], ent.origin );
+		}
+	}
+	VectorCopy( ent.origin, ent.oldorigin);
 
 	ent.nonNormalizedAxes = qfalse;
 
@@ -343,9 +428,10 @@ static void CG_Item( centity_t *cent ) {
 
 	// increase the size of the weapons when they are presented as items
 	if ( item->giType == IT_WEAPON ) {
-		VectorScale( ent.axis[0], 1.5, ent.axis[0] );
-		VectorScale( ent.axis[1], 1.5, ent.axis[1] );
-		VectorScale( ent.axis[2], 1.5, ent.axis[2] );
+		float scale = 1.5f * wi->pickupScale;
+		VectorScale( ent.axis[0], scale, ent.axis[0] );
+		VectorScale( ent.axis[1], scale, ent.axis[1] );
+		VectorScale( ent.axis[2], scale, ent.axis[2] );
 		ent.nonNormalizedAxes = qtrue;
 #ifdef MISSIONPACK
 		trap_S_AddLoopingSound( cent->currentState.number, cent->lerpOrigin, vec3_origin, cgs.media.weaponHoverSound );
@@ -370,6 +456,26 @@ static void CG_Item( centity_t *cent ) {
 
 	// add to refresh list
 	trap_R_AddRefEntityToScene(&ent);
+
+	// QC pickups: the glow around the model faces the camera (the Small Health
+	// ball); it is pulled towards the viewer so its rim stays in front of the model
+	if ( itemInfo->qcGlow ) {
+		refEntity_t	glow;
+		vec3_t		toView;
+		float		dist, pull;
+
+		memset( &glow, 0, sizeof( glow ) );
+		glow.reType = RT_SPRITE;
+		VectorSubtract( cg.refdef.vieworg, ent.origin, toView );
+		dist = VectorNormalize( toView );
+		pull = dist > 2.0f * itemInfo->qcGlowRadius ? itemInfo->qcGlowRadius * 0.6f * frac : 0.0f;
+		VectorMA( ent.origin, pull, toView, glow.origin );
+		// closer to the eye it would look bigger: keep the ball's apparent size
+		glow.radius = itemInfo->qcGlowRadius * frac * ( dist > 0.0f ? ( dist - pull ) / dist : 1.0f );
+		glow.customShader = itemInfo->qcGlow;
+		glow.shaderRGBA[0] = glow.shaderRGBA[1] = glow.shaderRGBA[2] = glow.shaderRGBA[3] = 255;
+		trap_R_AddRefEntityToScene( &glow );
+	}
 
 #ifdef MISSIONPACK
 	if ( item->giType == IT_WEAPON && wi->barrelModel ) {
@@ -441,6 +547,56 @@ static void CG_Item( centity_t *cent ) {
 
 //============================================================================
 
+static qboolean CG_DrawAfterliveAcid( centity_t *cent ) {
+	const entityState_t *state = &cent->currentState;
+
+	if ( state->pos.trType != TR_STATIONARY ) {
+		if ( !cgs.media.afterliveAcidFlightShader ) {
+			return qfalse;
+		}
+		CG_AfterliveAcidFlight( cent );
+	} else {
+		static const float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+		const int fadeTime = 400;
+		const int remaining = state->time - cg.time;
+		polyVert_t verts[4];
+		vec3_t origin, normal, right, up;
+		int i, alpha = 255;
+
+		if ( !cgs.media.afterliveAcidPoolShader ) {
+			return qfalse;
+		}
+		if ( state->time ) {
+			if ( remaining <= 0 ) {
+				return qtrue;
+			}
+			if ( remaining < fadeTime ) {
+				alpha = remaining * 255 / fadeTime;
+			}
+		}
+		if ( !VectorNormalize2( state->origin2, normal ) ) {
+			VectorSet( normal, 0, 0, 1 );
+		}
+		PerpendicularVector( right, normal );
+		CrossProduct( normal, right, up );
+		VectorCopy( cent->lerpOrigin, origin );
+		origin[2] -= AFTERLIVE_ACID_POOL_LIFT;
+		VectorMA( origin, 0.25f, normal, origin );
+
+		for ( i = 0; i < ARRAY_LEN( verts ); i++ ) {
+			VectorMA( origin, ( 2.0f * uv[i][0] - 1.0f ) * AFTERLIVE_ACID_POOL_RADIUS, right, verts[i].xyz );
+			VectorMA( verts[i].xyz, ( 1.0f - 2.0f * uv[i][1] ) * AFTERLIVE_ACID_POOL_RADIUS, up, verts[i].xyz );
+			verts[i].st[0] = uv[i][0];
+			verts[i].st[1] = uv[i][1];
+			VectorSet( verts[i].modulate, 246, 255, 246 );
+			verts[i].modulate[3] = alpha;
+		}
+		trap_R_AddPolyToScene( cgs.media.afterliveAcidPoolShader, ARRAY_LEN( verts ), verts );
+		CG_AfterliveAcidBubbles( cent, origin, normal, right, up, alpha );
+	}
+	return qtrue;
+}
+
 /*
 ===============
 CG_Missile
@@ -454,6 +610,29 @@ static void CG_Missile( centity_t *cent ) {
 //	int	col;
 
 	s1 = &cent->currentState;
+	if ( s1->weapon == WP_PLASMAGUN && s1->generic1 == AFTERLIVE_ACID_MISSILE_MARKER
+		&& CG_DrawAfterliveAcid( cent ) ) {
+		return;
+	}
+	if ( s1->weapon == WP_PLASMAGUN && s1->generic1 == AFTERLIVE_TOTEM_MARKER && CG_DrawAfterliveTotem( cent ) ) {
+		return;
+	}
+	if ( s1->weapon == WP_PLASMAGUN && s1->generic1 == AFTERLIVE_HOOK_MARKER && CG_DrawAfterliveHook( cent ) ) {
+		return;
+	}
+	if ( s1->weapon == WP_PLASMAGUN && s1->generic1 == AFTERLIVE_RUNE_MARKER ) {
+		CG_DrawWarpathRune( cent );	// Warpath's Demon Rune, never a plasma ball
+		return;
+	}
+	if ( s1->weapon == WP_PLASMAGUN && ( s1->generic1 == AFTERLIVE_FLAME_MARKER || s1->generic1 == AFTERLIVE_FIRE_MARKER )
+		&& CG_DrawAfterliveFlame( cent ) ) {
+		return;
+	}
+	if ( s1->weapon == WP_PLASMAGUN &&
+		( s1->generic1 == AFTERLIVE_ORB_MARKER || s1->generic1 == AFTERLIVE_TRAIL_MARKER )
+		&& CG_DrawAfterliveEnergy( cent ) ) {
+		return;
+	}
 	if ( s1->weapon >= WP_NUM_WEAPONS ) {
 		s1->weapon = WP_NONE;
 	}
@@ -504,7 +683,7 @@ static void CG_Missile( centity_t *cent ) {
 	VectorCopy( cent->lerpOrigin, ent.origin);
 	VectorCopy( cent->lerpOrigin, ent.oldorigin);
 
-	if ( cent->currentState.weapon == WP_PLASMAGUN ) {
+	if ( cent->currentState.weapon == WP_PLASMAGUN && !cgs.qcMode ) {
 		ent.reType = RT_SPRITE;
 		ent.radius = 16;
 		ent.rotation = 0;
@@ -516,12 +695,21 @@ static void CG_Missile( centity_t *cent ) {
 	// flicker between two skins
 	ent.skinNum = cg.clientFrame & 1;
 	ent.hModel = weapon->missileModel;
+	if ( cgs.qcMode && !s1->generic1 && weapon->qcNailModel ) {
+		ent.hModel = weapon->qcNailModel;
+		ent.skinNum = 0;
+	}
 	ent.renderfx = weapon->missileRenderfx | RF_NOSHADOW;
 
 	// retail 0x100175f0: grenades take cg_weaponColor_grenade (0xRRGGBBAA),
 	// or the forced team / enemy colour (0x10015190)
 	if ( s1->weapon == WP_GRENADE_LAUNCHER ) {
 		CG_GrenadeColor( s1, ent.shaderRGBA );
+		if ( cgs.media.afterliveGrenadeModel && cg.afterliveGrenadeUntil[s1->number] > cg.time
+			&& cg.afterliveGrenadeOwner[s1->number] == s1->clientNum ) {
+			ent.hModel = cgs.media.afterliveGrenadeModel;
+			ent.skinNum = 0;
+		}
 	}
 
 #ifdef MISSIONPACK
@@ -533,7 +721,12 @@ static void CG_Missile( centity_t *cent ) {
 #endif
 
 	// convert direction of travel into axis
-	if ( VectorNormalize2( s1->pos.trDelta, ent.axis[0] ) == 0 ) {
+	if ( s1->pos.trType == TR_QL_ACCEL ) {
+		BG_EvaluateTrajectoryDelta( &s1->pos, cg.time, ent.axis[0] );
+	} else {
+		VectorCopy( s1->pos.trDelta, ent.axis[0] );
+	}
+	if ( VectorNormalize( ent.axis[0] ) == 0 ) {
 		ent.axis[0][2] = 1;
 	}
 
@@ -1140,6 +1333,7 @@ void CG_AddPacketEntities( void ) {
 	// generate and add the entity from the playerstate
 	ps = &cg.predictedPlayerState;
 	BG_PlayerStateToEntityState( ps, &cg.predictedPlayerEntity.currentState, qfalse );
+	if ( cg.afterlivePeekerNum ) cg.predictedPlayerEntity.currentState.powerups |= 1 << PW_INVIS;
 	CG_AddCEntity( &cg.predictedPlayerEntity );
 
 	// lerp the non-predicted value for lightning gun origins

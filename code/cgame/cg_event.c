@@ -131,7 +131,7 @@ CG_ItemPickup
 A new item was picked up this frame
 ================
 */
-static void CG_ItemPickup( int itemNum ) {
+static void CG_ItemPickup( int itemNum, qboolean stroyent ) {
 	static int oldItem = -1;
 	
 	cg.itemPickup = itemNum;
@@ -140,12 +140,13 @@ static void CG_ItemPickup( int itemNum ) {
 
 	// retail 0x10019c62: repeats count against the item the line last showed
 	(void)oldItem;
-	if ( itemNum != cg.itemPickupShown )
+	if ( itemNum != cg.itemPickupShown || cg.itemPickupStroyent != stroyent )
 		cg.itemPickupCount = 1;
 	else
 		cg.itemPickupCount++;
 
 	oldItem = itemNum;
+	cg.itemPickupStroyent = stroyent;
 	
 	// see if it should be the grabbed weapon
 	if ( bg_itemlist[itemNum].giType == IT_WEAPON ) {
@@ -263,6 +264,12 @@ An entity has an event value
 also called by CG_CheckPlayerstateEvents
 ==============
 */
+
+/* In the QC modes the plasma gun slot fires the Super Nailgun's nails. */
+static int CG_QCImpactWeapon( const entityState_t *es ) {
+	return cgs.qcMode && es->weapon == WP_PLASMAGUN && !es->generic1 ? WP_NAILGUN : es->weapon;
+}
+
 void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 	entityState_t	*es;
 	entity_event_t	event;
@@ -304,13 +311,16 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 	//
 	case EV_FOOTSTEP:
 		if (cg_footsteps.integer) {
+			sfxHandle_t step = CG_QCActionSound(es->number, QCS_STEP);
 			trap_S_StartSound (NULL, es->number, CHAN_BODY, 
-				cgs.media.footsteps[ ci->footsteps ][rand()&3] );
+				step ? step : cgs.media.footsteps[ ci->footsteps ][rand()&3] );
 		}
 		break;
 
 	case EV_FOOTSTEP_METAL:
 		if (cg_footsteps.integer) {
+			sfxHandle_t step = CG_QCActionSound(es->number, QCS_STEP);
+			if (step) trap_S_StartSound(NULL, es->number, CHAN_AUTO, step);
 			trap_S_StartSound (NULL, es->number, CHAN_BODY, 
 				cgs.media.footsteps[ FOOTSTEP_METAL ][rand()&3] );
 		}
@@ -338,7 +348,10 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 		break;
 
 	case EV_FALL_SHORT:
-		trap_S_StartSound (NULL, es->number, CHAN_AUTO, cgs.media.landSound );
+		{
+			sfxHandle_t land = CG_QCActionSound(es->number, QCS_LAND);
+			trap_S_StartSound(NULL, es->number, land ? CHAN_BODY : CHAN_AUTO, land ? land : cgs.media.landSound);
+		}
 		if ( clientNum == cg.predictedPlayerState.clientNum ) {
 			// smooth landing z changes
 			cg.landChange = -8;
@@ -346,7 +359,10 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 		}
 		break;
 
-	case EV_FALL_MEDIUM:
+	case EV_FALL_MEDIUM: {
+			sfxHandle_t land = CG_QCActionSound(es->number, QCS_LAND);
+			if (land) trap_S_StartSound(NULL, es->number, CHAN_BODY, land);
+		}
 		// use normal pain sound
 		trap_S_StartSound( NULL, es->number, CHAN_VOICE, CG_CustomSound( es->number, "*pain100_1.wav" ) );
 		cent->pe.painIgnore = qtrue;
@@ -358,7 +374,10 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 		}
 		break;
 
-	case EV_FALL_FAR:
+	case EV_FALL_FAR: {
+			sfxHandle_t land = CG_QCActionSound(es->number, QCS_LAND);
+			if (land) trap_S_StartSound(NULL, es->number, CHAN_BODY, land);
+		}
 		trap_S_StartSound (NULL, es->number, CHAN_AUTO, CG_CustomSound( es->number, "*fall1.wav" ) );
 		cent->pe.painIgnore = qtrue;
 		cent->pe.painTime = cg.time;	// don't play a pain sound right after this
@@ -392,8 +411,12 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 
 	case EV_JUMP:
 		// pain event with fast sequential jump just creates sound distortion
-		if ( cg.time - cent->pe.painTime > 50 )
-			trap_S_StartSound (NULL, es->number, CHAN_VOICE, CG_CustomSound( es->number, "*jump1.wav" ) );
+		if ( cg.time - cent->pe.painTime > 50 ) {
+			sfxHandle_t air = 0;
+			if (es->number == cg.predictedPlayerState.clientNum && cg.predictedPlayerState.doubleJumped)
+				air = CG_QCActionSound(es->number, QCS_AIRJUMP);
+			trap_S_StartSound(NULL, es->number, CHAN_VOICE, air ? air : CG_CustomSound(es->number, "*jump1.wav"));
+		}
 		break;
 
 	// Retail's cg_allowTaunt (default 1) silences the taunt and its yes/no
@@ -488,7 +511,7 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 
 			// show icon and name on status bar
 			if ( es->number == cg.snap->ps.clientNum ) {
-				CG_ItemPickup( index );
+				CG_ItemPickup( index, es->generic1 == AFTERLIVE_STROYENT_CELL && es->eType > ET_EVENTS );
 			}
 
 			if ( ce ) {
@@ -527,7 +550,7 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 
 			// show icon and name on status bar
 			if ( es->number == cg.snap->ps.clientNum ) {
-				CG_ItemPickup( index );
+				CG_ItemPickup( index, qfalse );
 			}
 
 			if ( ce ) {
@@ -578,11 +601,22 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 	//
 	case EV_PLAYER_TELEPORT_IN:
 		trap_S_StartSound( NULL, es->number, CHAN_AUTO, cgs.media.teleInSound );
+		if ( es->generic1 == AFTERLIVE_ORB_MARKER && cgs.media.afterliveGlowShader ) {
+			if ( clientNum == cg.clientNum ) {
+				cg.afterliveOrbFlashUntil = cg.time + 300;
+			}
+			break;
+		}
 		CG_SpawnEffect( position, cg.snap->ps.clientNum == clientNum && cg_thirdPerson.integer == 0 );
 		break;
 
 	case EV_PLAYER_TELEPORT_OUT:
 		trap_S_StartSound( NULL, es->number, CHAN_AUTO, cgs.media.teleOutSound );
+		if ( es->generic1 == AFTERLIVE_ORB_MARKER && cgs.media.afterliveGlowShader ) {
+			CG_SmokePuff( position, vec3_origin, 18, 0.22f, 0.56f, 1.0f, 0.85f,
+				180, cg.time, 0, LEF_PUFF_DONT_SCALE, cgs.media.afterliveGlowShader );
+			break;
+		}
 		CG_SpawnEffect( position, qfalse );
 		break;
 
@@ -596,6 +630,13 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 		break;
 
 	case EV_GRENADE_BOUNCE:
+		if (cgs.qcActive && cg.afterliveGrenadeUntil[es->number] > cg.time &&
+		    cg.afterliveGrenadeOwner[es->number] == es->clientNum) {
+			const char *path = "sound/qc/keel/bounce.wav";
+			trap_S_StartSound(NULL, es->number, CHAN_AUTO, trap_S_RegisterSound(path, qfalse));
+			if (cg_debugEvents.integer > 1) CG_Printf("QC ability %s\n", path);
+			break;
+		}
 		if ( rand() & 1 ) {
 			trap_S_StartSound (NULL, es->number, CHAN_AUTO, cgs.media.hgrenb1aSound );
 		} else {
@@ -657,17 +698,52 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 	//
 	case EV_MISSILE_HIT:
 		ByteToDir( es->eventParm, dir );
-		CG_MissileHitPlayer( es->weapon, position, dir, es->otherEntityNum );
+		CG_MissileHitPlayer( CG_QCImpactWeapon( es ), position, dir, es->otherEntityNum );
 		break;
 
 	case EV_MISSILE_MISS:
+		if ( es->generic1 == AFTERLIVE_DRILL_BEAM ) {
+			int slot = es->otherEntityNum;
+			if ( slot >= 0 && slot < MAX_CLIENTS ) {
+				VectorCopy( es->origin2, cg.drillBeam[slot].start );
+				VectorCopy( position, cg.drillBeam[slot].end );
+				cg.drillBeam[slot].until = cg.time + AFTERLIVE_DRILL_TICK + 50;
+			}
+			break;
+		}
+		if ( es->generic1 == AFTERLIVE_TURRET_SHOT && cgs.media.afterliveGlowShader ) {
+			CG_RegisterWeapon( WP_MACHINEGUN );
+			trap_S_StartSound( es->origin2, ENTITYNUM_WORLD, CHAN_AUTO, cg_weapons[WP_MACHINEGUN].flashSound[0] );
+			CG_Tracer( es->origin2, position );
+			CG_SmokePuff( es->origin2, vec3_origin, 4, 1, 0.74f, 0.25f, 1, 70,
+				cg.time, 0, LEF_PUFF_DONT_SCALE, cgs.media.afterliveGlowShader );
+			break;
+		}
+		if ( es->weapon == WP_PLASMAGUN && CG_AfterliveBerserkHit( es, position ) ) {
+			break;
+		}
+		if ( es->weapon == WP_PLASMAGUN && CG_AfterliveTotemBurst( es, position ) ) {
+			break;
+		}
+		if ( es->weapon == WP_PLASMAGUN && CG_AfterliveHookBurst( es->generic1, position, es->eventParm ) ) {
+			break;
+		}
+		if ( es->weapon == WP_PLASMAGUN && CG_AfterliveInjectBurst( es, position ) ) {
+			break;
+		}
+		if ( es->weapon == WP_PLASMAGUN && CG_AfterliveFlameBurst( es->generic1, position, es->eventParm ) ) {
+			break;
+		}
+		if ( es->weapon == WP_PLASMAGUN && CG_AfterliveBurst( es->generic1, position ) ) {
+			break;
+		}
 		ByteToDir( es->eventParm, dir );
-		CG_MissileHitWall( es->weapon, 0, position, dir, IMPACTSOUND_DEFAULT );
+		CG_MissileHitWall( CG_QCImpactWeapon( es ), 0, position, dir, IMPACTSOUND_DEFAULT );
 		break;
 
 	case EV_MISSILE_MISS_METAL:
 		ByteToDir( es->eventParm, dir );
-		CG_MissileHitWall( es->weapon, 0, position, dir, IMPACTSOUND_METAL );
+		CG_MissileHitWall( CG_QCImpactWeapon( es ), 0, position, dir, IMPACTSOUND_METAL );
 		break;
 
 	case EV_RAILTRAIL:
@@ -680,7 +756,7 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 
 		if ( es->eventParm != 255 ) {
 			ByteToDir( es->eventParm, dir );
-			CG_MissileHitWall( es->weapon, es->clientNum, position, dir, IMPACTSOUND_DEFAULT );
+			CG_MissileHitWall( CG_QCImpactWeapon( es ), es->clientNum, position, dir, IMPACTSOUND_DEFAULT );
 		}
 		break;
 
@@ -698,6 +774,22 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 		break;
 
 	case EV_GENERAL_SOUND:
+		if (cgs.qcActive && (unsigned)es->eventParm < MAX_SOUNDS) {
+			const char *path = CG_ConfigString(CS_SOUNDS + es->eventParm);
+			if (!strncmp(path, "sound/qc/", 9)) {
+				const char *leaf = strrchr(path, '/');
+				if (cg_debugEvents.integer > 1) CG_Printf("QC ability %s\n", path);
+				if (leaf && !strncmp(leaf + 1, "cast", 4)) {
+					sfxHandle_t voice = CG_QCActionSound(es->clientNum, QCS_VOICE);
+					if (voice) {
+						if (!strcmp(path, "sound/qc/athena/cast.wav"))
+							trap_S_StartSound(NULL, es->clientNum, CHAN_AUTO, voice);
+						else
+							trap_S_StartSound(position, es->number, CHAN_BODY, voice);
+					}
+				}
+			}
+		}
 		if ( cgs.gameSounds[ es->eventParm ] ) {
 			trap_S_StartSound (NULL, es->number, CHAN_VOICE, cgs.gameSounds[ es->eventParm ] );
 		} else {
@@ -731,6 +823,7 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 	case EV_DEATH1:
 	case EV_DEATH2:
 	case EV_DEATH3:
+		if ((unsigned)es->number < MAX_CLIENTS) cg_entities[es->number].qcDeathVoicePlayed = qtrue;
 		if ( CG_WaterLevel(cent) == 3 ) {
 			trap_S_StartSound( NULL, es->number, CHAN_VOICE, CG_CustomSound(es->number, "*drown.wav") );
 		} else {
@@ -771,6 +864,11 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 		break;
 
 	case EV_GIB_PLAYER:
+		if ((unsigned)es->number < MAX_CLIENTS && !cg_entities[es->number].qcDeathVoicePlayed) {
+			sfxHandle_t death = CG_QCActionSound(es->number, QCS_DEATH);
+			if (death) trap_S_StartSound(position, es->number, CHAN_VOICE, death);
+			cg_entities[es->number].qcDeathVoicePlayed = qtrue;
+		}
 		// don't play gib sound when using the kamikaze because it interferes
 		// with the kamikaze sound, downside is that the gib sound will also
 		// not be played when someone is gibbed while just carrying the kamikaze

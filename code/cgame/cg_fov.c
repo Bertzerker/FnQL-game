@@ -22,6 +22,17 @@ static float CG_HorizontalFov(float vertical, float aspect) {
     return (float)(atan(tan(vertical * M_PI / 360.0) * aspect) * 360.0 / M_PI);
 }
 
+qhandle_t CG_WeaponScope(void) {
+    const playerState_t *ps = &cg.predictedPlayerState;
+    if (!cgs.qcMode || !cg.zoomed || cg.renderingThirdPerson || cg.afterlivePeekerNum ||
+        ps->pm_type != PM_NORMAL || ps->stats[STAT_HEALTH] <= 0) return 0;
+    switch (ps->weapon) {
+    case WP_HEAVY_MACHINEGUN: return cgs.media.hmgScope;
+    case WP_RAILGUN: return cgs.media.railScope;
+    default: return 0;
+    }
+}
+
 void CG_ZoomDown_f(void) {
     if (cg.predictedPlayerState.pm_type == PM_DEAD ||
         cg.predictedPlayerState.pm_type == PM_FREEZE) return;

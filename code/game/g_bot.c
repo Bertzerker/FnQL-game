@@ -214,6 +214,48 @@ static void PlayerIntroSound( const char *modelAndSkin ) {
 
 
 /*
+QC modes field champion bots only: the scripts/<name>.bot entries with "champion 1"
+(afterlive_champions.bot).  The other modes keep the Quake Live bots and never
+pick a champion bot by chance.
+*/
+static qboolean G_BotAllowed( const char *info ) {
+	const qboolean champion = atoi( Info_ValueForKey( info, "champion" ) ) != 0;
+	return g_qcMode.integer ? champion : !champion;
+}
+
+/* A champion bot for a requested stock bot: the first one, counted from a
+   place that depends on the name, that no connected bot plays yet. */
+static char *G_QCChampionBot( const char *requested ) {
+	int n, i, start = 0, count = 0;
+	char *first = NULL;
+	for ( n = 0; n < g_numBots; n++ ) {
+		if ( G_BotAllowed( g_botInfos[n] ) ) count++;
+	}
+	if ( !count ) return NULL;
+	for ( i = 0; requested[i]; i++ ) start = start * 31 + ( requested[i] | 32 );
+	start = ( start & 0x7fffffff ) % count;
+	for ( i = 0; i < count; i++ ) {
+		int k = ( start + i ) % count, seen = -1;
+		for ( n = 0; n < g_numBots; n++ ) {
+			if ( G_BotAllowed( g_botInfos[n] ) && ++seen == k ) break;
+		}
+		if ( n >= g_numBots ) continue;
+		if ( !first ) first = g_botInfos[n];
+		{
+			const char *name = Info_ValueForKey( g_botInfos[n], "name" );
+			int c;
+			for ( c = 0; c < level.maxclients; c++ ) {
+				const gclient_t *cl = level.clients + c;
+				if ( cl->pers.connected != CON_DISCONNECTED && ( g_entities[c].r.svFlags & SVF_BOT )
+					&& !Q_stricmp( name, cl->pers.netname ) ) break;
+			}
+			if ( c >= level.maxclients ) return g_botInfos[n];
+		}
+	}
+	return first;
+}
+
+/*
 ===============
 G_AddRandomBot
 ===============
@@ -226,6 +268,9 @@ void G_AddRandomBot( team_t team ) {
 
 	num = 0;
 	for ( n = 0; n < g_numBots ; n++ ) {
+		if ( !G_BotAllowed( g_botInfos[n] ) ) {
+			continue;
+		}
 		value = Info_ValueForKey( g_botInfos[n], "name" );
 		//
 		for ( i = 0 ; i < level.maxclients ; i++ ) {
@@ -249,6 +294,9 @@ void G_AddRandomBot( team_t team ) {
 	}
 	num = random() * num;
 	for ( n = 0; n < g_numBots ; n++ ) {
+		if ( !G_BotAllowed( g_botInfos[n] ) ) {
+			continue;
+		}
 
 		value = Info_ValueForKey( g_botInfos[ n ], "name" );
 
@@ -581,6 +629,14 @@ static void G_AddBot( const char *name, float skill, const char *team, int delay
 	if ( !botinfo ) {
 		G_Printf( S_COLOR_RED "Error: Bot '%s' not defined\n", name );
 		return;
+	}
+	// QC modes: a Quake Live bot is replaced by a champion bot
+	if ( g_qcMode.integer && !G_BotAllowed( botinfo ) ) {
+		char *champion = G_QCChampionBot( name );
+		if ( champion ) {
+			G_Printf( "QC mode: champions only, %s plays %s\n", name, Info_ValueForKey( champion, "name" ) );
+			botinfo = champion;
+		}
 	}
 
 	// create the bot's userinfo
@@ -964,13 +1020,20 @@ G_GetBotInfoByName
 ===============
 */
 char *G_GetBotInfoByName( const char *name ) {
-	int		n;
+	int		n, pass;
 	char	*value;
 
-	for ( n = 0; n < g_numBots ; n++ ) {
-		value = Info_ValueForKey( g_botInfos[n], "name" );
-		if ( !Q_stricmp( value, name ) ) {
-			return g_botInfos[n];
+	// the bots of the running mode first (a champion and a Quake Live bot
+	// can share a name, Ranger for one)
+	for ( pass = 0; pass < 2; pass++ ) {
+		for ( n = 0; n < g_numBots ; n++ ) {
+			if ( !pass && !G_BotAllowed( g_botInfos[n] ) ) {
+				continue;
+			}
+			value = Info_ValueForKey( g_botInfos[n], "name" );
+			if ( !Q_stricmp( value, name ) ) {
+				return g_botInfos[n];
+			}
 		}
 	}
 

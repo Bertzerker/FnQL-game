@@ -69,9 +69,32 @@ referenced to clients, so no retail client downloads or needs one. FnQL's
    client commands are claimed only for negotiated clients; anyone else's
    `fnql_ack` takes the retail path, an unknown command.
 
-Later extensions take the next mask bits and travel the same way. Each must
-stay out of every retail peer's sight; `tests/game_fnql_ext.c` gates the
-channel rules.
+5. Extension 2 sends AfterLive's timed ability feedback. The cgame advertises
+   `fnql_al 1` only when `fnql_game` and the class mode are announced. The
+   private `afterlive_ghost` and `afterlive_sight` commands require a confirmed
+   AfterLive channel. Sight contacts expire client-side after a short lease
+   and are sent only to the player using Piercing Sight.
+
+6. HUD-capable AfterLive clients also advertise `fnql_alhud 1` (mask bit 4).
+   After confirmation the server sends the owning client
+   `afterlive_hud <spawn class> <ready server time in ms> <grenade charges>`
+   on spawn and state changes. For Keel the time identifies the next charge.
+   The HUD computes displayed seconds from the snapshot timeline.
+
+7. On the same AfterLive channel the server broadcasts
+   `afterlive_burn <client> <end server time in ms>` when a player catches
+   fire from a Death Knight, when the burn is refreshed by at least a second,
+   and with `0` when it ends. Clients use it only to draw flames on that player.
+   `afterlive_inject <client> <end server time in ms>` follows the same rules
+   for Anarki's speed boost, with `0` when it ends.
+
+8. In QC mode the cgame offers `fnql_hmgzoom 1` (mask bit 8). Once the
+   server offers that bit, a zoomed HMG sets bit 7 of the outgoing
+   `usercmd.weaponPrimary`. The server accepts it after confirmation.
+   The low bits carry the primary loadout selection. Snapshots carry the
+   ordinary weapon index and fire event.
+
+`tests/game_fnql_ext.c` gates the channel rules.
 
 ## Rules
 

@@ -17,7 +17,7 @@ cg_t cg;
 cgs_t cgs;
 vmCvar_t cg_animSpeed, cg_debugAnim, cg_noPlayerAnims;
 vmCvar_t cg_drawSpriteSelf, cg_drawSprites, cg_teammatePOIs, cg_teammateNames, cg_drawHitFriendTime;
-vmCvar_t cg_drawGun;
+vmCvar_t cg_drawGun, cg_testLocalCloak;
 static const char *settingsMask = "0";
 static const char *minimumSpeed = "0";
 const char *CG_ConfigString(int index) {
@@ -36,6 +36,9 @@ static snapshot_t snapshot;
 static refEntity_t draws[8];
 static int drawCount;
 double BG_atof(const char *string) { return strtod(string, NULL); }	// bg_lib.c's atof
+// Visor Recon outlines live in cg_afterlive.c; no target in this test.
+void CG_AfterliveSightOutline(const refEntity_t *part, int clientNum) { (void)part; (void)clientNum; }
+void CG_WarpathDemonShell(const refEntity_t *part, int clientNum) { (void)part; (void)clientNum; }
 void QDECL CG_Error(const char *format, ...) { (void)format; abort(); }
 void QDECL CG_Printf(const char *format, ...) { (void)format; }
 void trap_R_AddRefEntityToScene(const refEntity_t *entity) {
@@ -72,6 +75,12 @@ int main(void) {
     animation_t animation = {0};
     int stage;
     cgs.media.invisShader = 10; cgs.media.redQuadShader = 11;
+    cg_testLocalCloak.integer = 1;
+    state.eType = ET_PLAYER;
+    Draw(&state); CHECK(drawCount == 1 && draws[0].customShader == 10 && !state.powerups);
+    DrawPass(&state,qtrue); CHECK(drawCount == 1 && draws[0].customShader == 10 && !state.powerups);
+    state.number = 1; CHECK(!CG_PlayerHasCloakShader(&state));
+    state.number = 0; cg_testLocalCloak.integer = 0;
     cgs.media.quadShader = 12; cgs.media.regenShader = 13; cgs.media.battleSuitShader = 14;
     cgs.media.icePlayerShader[0] = 20; cgs.media.icePlayerShader[1] = 21; cgs.media.icePlayerShader[2] = 22;
     Draw(&state); CHECK(drawCount == 1 && draws[0].customShader == 44);
@@ -118,6 +127,10 @@ int main(void) {
     state.powerups = 1 << PW_QUAD; cgs.media.ghostWeaponShader = 0; DrawPass(&state,qtrue);
     CHECK(drawCount == 2 && draws[1].customShader == 51);
     cg_drawGun.integer = 1;
+    cgs.clientinfo[state.clientNum].cloakedWeapon = qtrue;
+    DrawPass(&state,qtrue); CHECK(drawCount == 1 && draws[0].customShader == 10);
+    cgs.clientinfo[state.clientNum].cloakedWeapon = qfalse;
+    DrawPass(&state,qtrue); CHECK(drawCount == 2 && draws[0].customShader == 44);
     { const char *invalid[] = {"", "-1", "33554432x", "4294967296", "99999999999999999999999", NULL};
       for (int i = 0; i < ARRAY_LEN(invalid); ++i) {
           cgs.noPlayerClipPresentation = qtrue; settingsMask = invalid[i];

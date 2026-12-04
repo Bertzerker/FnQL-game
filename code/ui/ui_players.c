@@ -699,7 +699,61 @@ static float UI_PlayerHeightScale( playerInfo_t *pi ) {
 UI_DrawPlayer
 ===============
 */
+/* Measure the complete idle assembly, including protrusions on the torso and
+ * legs. A player's collision box or the height of its head misses those. */
+static void UI_MeasurePortrait(playerInfo_t *pi, qboolean iqmRig) {
+	static const vec3_t paddedMin = {-60, -60, -64};
+	static const vec3_t paddedMax = {60, 60, 64};
+	refEntity_t parts[3] = {0};
+	vec3_t mins, maxs;
+	int i, corner, axis;
+	parts[0].hModel = pi->legsModel;
+	parts[0].frame = parts[0].oldframe = pi->animations[LEGS_IDLE].firstFrame;
+	AxisClear(parts[0].axis);
+	parts[1].hModel = pi->torsoModel;
+	parts[1].frame = parts[1].oldframe = pi->animations[TORSO_STAND].firstFrame;
+	UI_PositionEntityOnTag(&parts[1], &parts[0], pi->legsModel, "tag_torso");
+	parts[2].hModel = pi->headModel;
+	UI_PositionEntityOnTag(&parts[2], &parts[1], pi->torsoModel, "tag_head");
+	ClearBounds(mins, maxs);
+	for (i = 0; i < 3; i++) {
+		vec3_t bounds[2], point;
+		trap_R_ModelBounds(parts[i].hModel, bounds[0], bounds[1]);
+		if (iqmRig && i < 2 && VectorCompare(bounds[0], paddedMin) && VectorCompare(bounds[1], paddedMax)) {
+			/* The IQM exporter pads every frame for culling. Frame the idle
+			 * assembly from its standing floor and head attachment instead. */
+			float top = fmaxf(8, parts[2].origin[2]);
+			float width = (top + 35.0f) * .36f;
+			VectorSet(point, -width, -width, -24);
+			AddPointToBounds(point, mins, maxs);
+			VectorSet(point, width, width, top);
+			AddPointToBounds(point, mins, maxs);
+			continue;
+		}
+		if (VectorCompare(bounds[0], bounds[1])) {
+			/* An IQM without frames (the rigs' head.iqm) reports no bounds:
+			 * a head-sized box around the tag keeps the head in the frame. */
+			VectorSet(bounds[0], -7, -7, -6);
+			VectorSet(bounds[1], 7, 7, 11);
+		}
+		for (corner = 0; corner < 8; corner++) {
+			VectorCopy(parts[i].origin, point);
+			for (axis = 0; axis < 3; axis++) {
+				VectorMA(point, bounds[(corner >> axis) & 1][axis], parts[i].axis[axis], point);
+			}
+			AddPointToBounds(point, mins, maxs);
+		}
+	}
+	VectorAdd(mins, maxs, pi->portraitCenter);
+	VectorScale(pi->portraitCenter, 0.5f, pi->portraitCenter);
+	VectorSubtract(maxs, pi->portraitCenter, pi->portraitHalfSize);
+}
+
 void UI_DrawPlayer( float x, float y, float w, float h, playerInfo_t *pi, int time ) {
+	UI_DrawPlayerView(x, y, w, h, pi, time, NULL);
+}
+
+void UI_DrawPlayerView(float x, float y, float w, float h, playerInfo_t *pi, int time, const vec3_t orbit) {
 	refdef_t		refdef;
 	refEntity_t		legs;
 	refEntity_t		torso;
@@ -713,8 +767,9 @@ void UI_DrawPlayer( float x, float y, float w, float h, playerInfo_t *pi, int ti
 	vec3_t			maxs = {16, 16, 32};
 	float			len;
 	float			xx;
+	float           heightScale;
 
-	if ( !pi->legsModel || !pi->torsoModel || !pi->headModel || !pi->animations[0].numFrames ) {
+	if ( !pi->legsModel || !pi->torsoModel || !pi->headModel || (!orbit && !pi->animations[0].numFrames) ) {
 		return;
 	}
 
@@ -737,7 +792,7 @@ void UI_DrawPlayer( float x, float y, float w, float h, playerInfo_t *pi, int ti
 
 	UI_AdjustFrom640( &x, &y, &w, &h );
 
-	y -= jumpHeight;
+	if (!orbit) y -= jumpHeight;
 
 	memset( &refdef, 0, sizeof( refdef ) );
 	memset( &legs, 0, sizeof(legs) );
@@ -770,29 +825,57 @@ void UI_DrawPlayer( float x, float y, float w, float h, playerInfo_t *pi, int ti
 	refdef.width = w;
 	refdef.height = h;
 
-	refdef.fov_x = (int)((float)refdef.width / 640.0f * 90.0f);
-	xx = refdef.width / tan( refdef.fov_x / 360 * M_PI );
-	refdef.fov_y = atan2( refdef.height, xx );
-	refdef.fov_y *= ( 360 / (float)M_PI );
+	heightScale = pi->normalizeHeight ? UI_PlayerHeightScale(pi) : 1.0f;
+	if (orbit) {
+		float halfY = tan(DEG2RAD(15.0f));
+		float halfX = halfY * w / h;
+		float distance = 8;
+		int corner, axis;
+		VectorClear(origin);
+		refdef.fov_y = 30;
+		refdef.fov_x = RAD2DEG(2 * atan(halfX));
+		AnglesToAxis(orbit, refdef.viewaxis);
+		for (corner = 0; corner < 8; corner++) {
+			vec3_t offset;
+			float depth, width, height;
+			for (axis = 0; axis < 3; axis++)
+				offset[axis] = ((corner >> axis) & 1) ? pi->portraitHalfSize[axis] : -pi->portraitHalfSize[axis];
+			depth = DotProduct(offset, refdef.viewaxis[0]);
+			width = fabsf(DotProduct(offset, refdef.viewaxis[1])) / halfX;
+			height = fabsf(DotProduct(offset, refdef.viewaxis[2])) / halfY;
+			distance = fmaxf(distance, 1.09f * fmaxf(width, height) - depth);
+		}
+		VectorMA(pi->portraitCenter, -distance, refdef.viewaxis[0], refdef.vieworg);
+	} else {
+		refdef.fov_x = (int)((float)refdef.width / 640.0f * 90.0f);
+		xx = refdef.width / tan( refdef.fov_x / 360 * M_PI );
+		refdef.fov_y = atan2( refdef.height, xx );
+		refdef.fov_y *= ( 360 / (float)M_PI );
 
-	// calculate distance so the player nearly fills the box
-	/* Retail 0x1001311e..0x10013166 frames 1.1 times the 56-unit box
-	 * (61.6) rather than the baseline 0.7 times. */
-	len = 1.1 * ( maxs[2] - mins[2] );
-	origin[0] = len / tan( DEG2RAD(refdef.fov_x) * 0.5 );
-	origin[1] = 0.5 * ( mins[1] + maxs[1] );
-	origin[2] = -0.5 * ( mins[2] + maxs[2] );
+		// calculate distance so the player nearly fills the box
+		/* Retail 0x1001311e..0x10013166 frames 1.1 times the 56-unit box
+		 * (61.6) rather than the baseline 0.7 times. */
+		len = 1.1 * ( maxs[2] - mins[2] );
+		origin[0] = len / tan( DEG2RAD(refdef.fov_x) * 0.5 );
+		origin[1] = 0.5 * ( mins[1] + maxs[1] );
+		origin[2] = -0.5 * ( mins[2] + maxs[2] );
+	}
 
 	refdef.time = dp_realtime;
 
 	trap_R_ClearScene();
 
-	// get the rotation information
-	UI_PlayerAngles( pi, legs.axis, torso.axis, head.axis );
-	
-	// get the animation state (after rotation, to allow feet shuffle)
-	UI_PlayerAnimation( pi, &legs.oldframe, &legs.frame, &legs.backlerp,
-		 &torso.oldframe, &torso.frame, &torso.backlerp );
+	if (orbit) {
+		AxisClear(legs.axis);
+		AxisClear(torso.axis);
+		AxisClear(head.axis);
+		legs.frame = legs.oldframe = pi->animations[LEGS_IDLE].firstFrame;
+		torso.frame = torso.oldframe = pi->animations[TORSO_STAND].firstFrame;
+	} else {
+		UI_PlayerAngles(pi, legs.axis, torso.axis, head.axis);
+		UI_PlayerAnimation(pi, &legs.oldframe, &legs.frame, &legs.backlerp,
+			&torso.oldframe, &torso.frame, &torso.backlerp);
+	}
 
 	renderfx = RF_LIGHTING_ORIGIN | RF_NOSHADOW;
 
@@ -812,11 +895,10 @@ void UI_DrawPlayer( float x, float y, float w, float h, playerInfo_t *pi, int ti
 		/* Retail 0x10012e44..0x10012f07, applied at 0x1001325d: scale the
 		 * legs so idle height (24 + tag_torso + tag_head + head top) maps to
 		 * 1.1 times 56 units. Torso and head inherit it through the tags. */
-		const float scale = UI_PlayerHeightScale( pi );
 		int axis;
 		legs.nonNormalizedAxes = qtrue;
 		for ( axis = 0; axis < 3; ++axis ) {
-			VectorScale( legs.axis[axis], scale, legs.axis[axis] );
+			VectorScale( legs.axis[axis], heightScale, legs.axis[axis] );
 		}
 	}
 
@@ -928,6 +1010,18 @@ void UI_DrawPlayer( float x, float y, float w, float h, playerInfo_t *pi, int ti
 	//
 	// add an accent light
 	//
+	if (orbit) {
+		vec3_t light;
+		VectorMA(pi->portraitCenter, -70, refdef.viewaxis[0], light);
+		VectorMA(light, 35, refdef.viewaxis[1], light);
+		light[2] += 45;
+		trap_R_AddLightToScene(light, 310, 1, 0.98f, 0.95f);
+		VectorMA(pi->portraitCenter, -60, refdef.viewaxis[1], light);
+		light[2] += 35;
+		trap_R_AddLightToScene(light, 160, 0.85f, 0.91f, 1);
+		trap_R_RenderScene(&refdef);
+		return;
+	}
 	origin[0] -= 100;	// + = behind, - = in front
 	origin[1] += 100;	// + = left, - = right
 	origin[2] += 100;	// + = above, - = below
@@ -1185,7 +1279,7 @@ static qboolean UI_ParseAnimationFile( const char *filename, animation_t *animat
 UI_RegisterClientModelname
 ==========================
 */
-qboolean UI_RegisterClientModelname( playerInfo_t *pi, const char *modelSkinName, const char *headModelSkinName, const char *teamName ) {
+qboolean UI_RegisterPreviewModel(playerInfo_t *pi, const char *modelSkinName, const char *headModelSkinName, const char *teamName, qboolean portrait) {
 	char		modelName[MAX_QPATH];
 	char		skinName[MAX_QPATH];
 	char		headModelName[MAX_QPATH];
@@ -1223,9 +1317,14 @@ qboolean UI_RegisterClientModelname( playerInfo_t *pi, const char *modelSkinName
 
 	// load cmodels before models so filecache works
 
-	Com_sprintf( filename, sizeof( filename ), "models/players/%s/lower.md3", modelName );
+	if (portrait) {
+		Com_sprintf(filename, sizeof(filename), "models/players/%s/preview/lower.md3", modelName);
+	} else {
+		Com_sprintf(filename, sizeof(filename), "models/players/%s/lower.md3", modelName);
+	}
 	pi->legsModel = trap_R_RegisterModel( filename );
 	if ( !pi->legsModel ) {
+		if (portrait) return qfalse;
 		Com_sprintf( filename, sizeof( filename ), "models/players/characters/%s/lower.md3", modelName );
 		pi->legsModel = trap_R_RegisterModel( filename );
 		if ( !pi->legsModel ) {
@@ -1234,9 +1333,10 @@ qboolean UI_RegisterClientModelname( playerInfo_t *pi, const char *modelSkinName
 		}
 	}
 
-	Com_sprintf( filename, sizeof( filename ), "models/players/%s/upper.md3", modelName );
+	Com_sprintf(filename, sizeof(filename), portrait ? "models/players/%s/preview/upper.md3" : "models/players/%s/upper.md3", modelName);
 	pi->torsoModel = trap_R_RegisterModel( filename );
 	if ( !pi->torsoModel ) {
+		if (portrait) return qfalse;
 		Com_sprintf( filename, sizeof( filename ), "models/players/characters/%s/upper.md3", modelName );
 		pi->torsoModel = trap_R_RegisterModel( filename );
 		if ( !pi->torsoModel ) {
@@ -1270,6 +1370,11 @@ qboolean UI_RegisterClientModelname( playerInfo_t *pi, const char *modelSkinName
 		}
 	}
 
+	if (portrait) {
+		UI_MeasurePortrait(pi, qfalse);
+		return qtrue;
+	}
+
 	// load the animations
 	Com_sprintf( filename, sizeof( filename ), "models/players/%s/animation.cfg", modelName );
 	if ( !UI_ParseAnimationFile( filename, pi->animations ) ) {
@@ -1283,6 +1388,75 @@ qboolean UI_RegisterClientModelname( playerInfo_t *pi, const char *modelSkinName
 	return qtrue;
 }
 
+
+/*
+The champions as the game draws them. With the default skin cgame replaces a
+champion's Quake Champions MD3 by its IQM rig (CG_ApplyChampionRig, same table
+as cgChampionRigs), so the picker shows that rig too; the old MD3 preview
+(models/players/qc_<name>/preview + head.md3) had other proportions and heads.
+The palette skins (color, sport, fullbright) are still the MD3 in the game and
+keep the MD3 preview.
+*/
+static const struct { const char *champion, *rig; } uiChampionRigs[] = {
+	{ "qc_nyx", "iqm_nyw_rig" }, { "qc_doom_slayer", "iqm_dsw_rig" },
+	{ "qc_keel", "iqm_kew_rig" }, { "qc_death_knight", "iqm_dkw_rig" },
+	{ "qc_athena", "iqm_atw_rig" }, { "qc_strogg", "iqm_stw_rig" },
+	{ "qc_eisen", "iqm_eiw_rig" }, { "qc_galena", "iqm_gaw_rig" },
+	{ "qc_sorlag", "iqm_sow_rig" }, { "qc_slash", "iqm_slw_rig" },
+	{ "qc_scalebearer", "iqm_sbw_rig" }, { "qc_visor", "iqm_viw_rig" },
+	{ "qc_anarki", "iqm_anw_rig" }, { "qc_ranger", "iqm_rnw_rig" },
+	{ "qc_clutch", "iqm_clw_rig" }, { "qc_bj", "iqm_bjw_rig" }
+};
+
+static qboolean UI_SplitModel(const char *value, char *model, int size, const char **skin) {
+	char *slash;
+	Q_strncpyz(model, value, size);
+	slash = strchr(model, '/');
+	*skin = "default";
+	if (slash) {
+		*slash = 0;
+		if (slash[1]) *skin = value + (slash - model) + 1;
+	}
+	return model[0] != 0;
+}
+
+qboolean UI_RegisterChampionRig(playerInfo_t *pi, const char *modelSkinName, const char *headModelSkinName) {
+	char model[MAX_QPATH], head[MAX_QPATH], filename[MAX_QPATH];
+	const char *skin, *headSkin, *rig = NULL;
+	int i;
+
+	if (!UI_SplitModel(modelSkinName, model, sizeof(model), &skin) ||
+		!UI_SplitModel(headModelSkinName, head, sizeof(head), &headSkin) ||
+		Q_stricmp(skin, "default") || Q_stricmp(headSkin, "default") || Q_stricmp(model, head)) {
+		return qfalse;
+	}
+	for (i = 0; i < ARRAY_LEN(uiChampionRigs); i++) {
+		if (!Q_stricmp(model, uiChampionRigs[i].champion)) rig = uiChampionRigs[i].rig;
+	}
+	if (!rig) return qfalse;
+	Com_sprintf(filename, sizeof(filename), "models/players/%s/lower.iqm", rig);
+	if (!UI_FileExists(filename)) return qfalse;
+
+	pi->legsModel = trap_R_RegisterModel(filename);
+	pi->torsoModel = trap_R_RegisterModel(va("models/players/%s/upper.iqm", rig));
+	pi->headModel = trap_R_RegisterModel(va("models/players/%s/head.iqm", rig));
+	Com_sprintf(filename, sizeof(filename), "models/players/%s/animation.cfg", rig);
+	if (pi->legsModel && pi->torsoModel && pi->headModel &&
+		UI_RegisterClientSkin(pi, rig, "default", rig, "default", "") &&
+		UI_ParseAnimationFile(filename, pi->animations)) {
+		UI_MeasurePortrait(pi, qtrue);
+		return qtrue;
+	}
+	Com_Printf("Champion rig %s incomplete, using the MD3 preview\n", rig);
+	pi->legsModel = pi->torsoModel = pi->headModel = 0;
+	pi->legsSkin = pi->torsoSkin = pi->headSkin = 0;
+	memset(pi->animations, 0, sizeof(pi->animations));
+	return qfalse;
+}
+
+qboolean UI_RegisterClientModelname(playerInfo_t *pi, const char *model, const char *head, const char *team) {
+	return UI_RegisterPreviewModel(pi, model, head, team, qfalse);
+}
 
 /*
 ===============

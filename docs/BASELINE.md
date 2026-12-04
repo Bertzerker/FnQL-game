@@ -603,3 +603,32 @@ comments and docs/PLAN.md):
 - Milestone 11 builds the modules for aarch64, armv7l, ppc64le and ppc64 on
   Linux with `-fsigned-char`, because the baseline assumes x86's signed
   `char`.
+- AfterLive's cgame optionally reads a four-number `_pickup.cfg` beside a
+  weapon MD3. The uniform scale and three local offsets apply only to the
+  3D item renderer. Missing files use the stock placement.
+- AfterLive loads the standard QC weapon for each slot. The optional weapon
+  skin menu and its assets are archived.
+- AfterLive's character picker uses the player's selected body and head skins.
+  The four outfit buttons stage Default, Color, Sport or Fullbright. Applying
+  sets both player model paths and archives a separate preference for each class.
+  Its portrait view orbits the assembled player model. Default outfits use the
+  gameplay IQMs in their idle poses. The portrait uses the standing floor
+  and head attachment when an IQM has padded culling bounds. Choosing a
+  character keeps the menu open for inspection.
+  Color, Sport and Fullbright share three local palette sliders per character.
+  Apply archives their positions and the local player uses the same Quake Live
+  palette and renderer color scaling in game. Escape discards the draft.
+- AfterLive's Strogg cloak skins use the invisibility powerup shader on the
+  equipped weapon in both views. The client selects the material when it
+  loads the player model. Powerup timers and network state stay independent.
+- During QC map loading, cgame precaches the weapons in the server's spawn
+  kit as well as the map pickups. On Campgrounds this loads the starter
+  Nailgun's held and pickup models before the first weapon switch.
+- In QC or AfterLive class mode, a map can spawn `misc_peeker` with the drone
+  IQM and its 32 hover frames.
+  A map target can toggle its `PW_INVIS` bit. The client draws the entity
+  with the registered invisibility shader while that bit is set.
+- The default item table ends at the retail sentinel (index 60). QC mode
+  supplies Hourglass and Special Health at indices 60 and 61. The server
+  and client restore the sentinel when they load a stock map. QC presentation
+  cvars follow the retail cgame rows and use local flags.

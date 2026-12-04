@@ -278,6 +278,17 @@ void G_MissileImpact( gentity_t *ent, trace_t *trace ) {
 #endif
 	other = &g_entities[trace->entityNum];
 
+	// a Tri-bolt bolt sticks where it lands and explodes when its fuse runs
+	// out; on a player it explodes at once, below
+	if ( ent->s.generic1 == QC_BOLT_MARKER && !other->takedamage ) {
+		SnapVectorTowards( trace->endpos, ent->s.pos.trBase );
+		G_SetOrigin( ent, trace->endpos );
+		ent->s.pos.trType = TR_STATIONARY;
+		VectorClear( ent->s.pos.trDelta );
+		G_AddEvent( ent, EV_GRENADE_BOUNCE, 0 );
+		return;
+	}
+
 	// check for bounce; a bouncing nail stops bouncing after g_nailbounce walls
 	if ( !other->takedamage && ( ent->s.eFlags & ( EF_BOUNCE | EF_BOUNCE_HALF | EF_NAIL_BOUNCE ) ) &&
 		( !( ent->s.eFlags & EF_NAIL_BOUNCE ) || ent->bounceCount < g_nailbounce.integer ) ) {
@@ -483,10 +494,60 @@ void G_MissileImpact( gentity_t *ent, trace_t *trace ) {
 G_RunMissile
 ================
 */
+/*
+A stuck Tri-bolt bolt goes off when an enemy touches it (walks over the bolt
+on the floor or brushes it on a wall), not only when its fuse runs out.
+*/
+static qboolean QC_BoltTouched( const gentity_t *bolt ) {
+	const gentity_t *owner = bolt->parent;
+	int i;
+	for ( i = 0; i < level.maxclients; ++i ) {
+		const gentity_t *player = &g_entities[i];
+		int axis;
+		if ( !player->inuse || !player->client || player->health <= 0 || player == owner
+			|| player->client->sess.sessionTeam == TEAM_SPECTATOR
+			|| ( owner && owner->client && OnSameTeam( (gentity_t *)player, (gentity_t *)owner ) ) ) continue;
+		for ( axis = 0; axis < 3; ++axis ) {
+			if ( bolt->r.currentOrigin[axis] < player->r.absmin[axis] - 6 || bolt->r.currentOrigin[axis] > player->r.absmax[axis] + 6 ) break;
+		}
+		if ( axis == 3 ) return qtrue;
+	}
+	return qfalse;
+}
+
 void G_RunMissile( gentity_t *ent ) {
 	vec3_t		origin;
 	trace_t		tr;
 	int			passent;
+
+	if ( ent->s.generic1 == QC_BOLT_MARKER && ent->s.pos.trType == TR_STATIONARY && QC_BoltTouched( ent ) ) {
+		G_ExplodeMissile( ent );
+		return;
+	}
+	if ( ent->think == G_FreeAfterliveOrb ) {
+		G_RunAfterliveOrb( ent );
+		return;
+	}
+	if ( ent->s.generic1 == AFTERLIVE_RUNE_MARKER && ent->s.weapon == WP_PLASMAGUN ) {
+		return;	// Warpath's Demon Rune: G_RunWarpath moves it
+	}
+	if ( ent->think == G_ExpireAfterliveTotem ) {
+		G_RunAfterliveTotemFlight( ent );
+		return;
+	}
+	if ( ent->think == G_FreeAfterliveHook ) {
+		G_RunAfterliveHook( ent );
+		return;
+	}
+	if ( ent->think == G_ExpireAfterliveFlame ) {
+		G_RunAfterliveFlame( ent );
+		return;
+	}
+	if ( ent->think == G_RunAfterliveAcidPool || ent->think == G_RunAfterliveTrailPoint || ent->think == G_RunAfterliveFire
+		|| ent->think == G_RunAfterliveTotem ) {
+		G_RunThink( ent );
+		return;
+	}
 
 	// get current position
 	BG_EvaluateTrajectory( &ent->s.pos, level.time, origin );
@@ -506,19 +567,14 @@ void G_RunMissile( gentity_t *ent ) {
 		passent = ent->r.ownerNum;
 	}
 	// trace a line from the previous position to the current position
-	if ( g_playerCylinders.integer ) {
-		trap_TraceCapsule( &tr, ent->r.currentOrigin, ent->r.mins, ent->r.maxs, origin, passent, ent->clipmask );
-	} else {
-		trap_Trace( &tr, ent->r.currentOrigin, ent->r.mins, ent->r.maxs, origin, passent, ent->clipmask );
-	}
+	const qboolean capsule = g_playerCylinders.integer != 0;
+	G_ShotTrace( &tr, ent->r.currentOrigin, ent->r.mins, ent->r.maxs, origin,
+		passent, ent->clipmask, ent->parent, capsule );
 
 	if ( tr.startsolid || tr.allsolid ) {
 		// make sure the tr.entityNum is set to the entity we're stuck in
-		if ( g_playerCylinders.integer ) {
-			trap_TraceCapsule( &tr, ent->r.currentOrigin, ent->r.mins, ent->r.maxs, ent->r.currentOrigin, passent, ent->clipmask );
-		} else {
-			trap_Trace( &tr, ent->r.currentOrigin, ent->r.mins, ent->r.maxs, ent->r.currentOrigin, passent, ent->clipmask );
-		}
+		G_ShotTrace( &tr, ent->r.currentOrigin, ent->r.mins, ent->r.maxs, ent->r.currentOrigin,
+			passent, ent->clipmask, ent->parent, capsule );
 		tr.fraction = 0;
 	}
 	else {
@@ -536,6 +592,10 @@ void G_RunMissile( gentity_t *ent ) {
 				return;
 			}
 			G_FreeEntity( ent );
+			return;
+		}
+		if ( ent->think == G_ExpireAfterliveAcid ) {
+			G_AfterliveAcidImpact( ent, &tr );
 			return;
 		}
 		G_MissileImpact( ent, &tr );
@@ -623,6 +683,13 @@ static gentity_t *G_SpawnMissile( gentity_t *self, const vec3_t start, vec3_t di
 	VectorSet( bolt->r.maxs, 0.01f, 0.01f, 0.01f );
 
 	return bolt;
+}
+
+/* QC projectiles have a size (direct hits are easier, they burst a few units
+   before a wall); QL's are points. */
+static void QC_MissileSize( gentity_t *bolt, float radius ) {
+	VectorSet( bolt->r.mins, -radius, -radius, -radius );
+	VectorSet( bolt->r.maxs, radius, radius, radius );
 }
 
 
@@ -723,6 +790,9 @@ gentity_t *fire_plasma (gentity_t *self, vec3_t start, vec3_t dir) {
 	bolt->splashMethodOfDeath = MOD_PLASMA_SPLASH;
 	bolt->s.pos.trType = weapon_gravity_pg.integer ? TR_GRAVITY : TR_LINEAR;
 	G_MissileAcceleration( bolt, g_accelFactor_pg.value, g_accelRate_pg.value );
+	if ( g_qcMode.integer ) {
+		QC_MissileSize( bolt, QC_PLASMA_RADIUS );	// the Super Nailgun's nails
+	}
 
 	return bolt;
 }
@@ -814,6 +884,9 @@ gentity_t *fire_rocket (gentity_t *self, vec3_t start, vec3_t dir) {
 		bolt->think = G_GuideRocket;
 	}
 	G_MissileAcceleration( bolt, g_accelFactor_rl.value, g_accelRate_rl.value );
+	if ( g_qcMode.integer ) {
+		QC_MissileSize( bolt, QC_ROCKET_RADIUS );
+	}
 
 	return bolt;
 }
@@ -919,6 +992,63 @@ gentity_t *fire_nail( gentity_t *self, vec3_t start, vec3_t forward, vec3_t righ
 
 	VectorCopy( start, bolt->r.currentOrigin );
 
+	return bolt;
+}
+
+
+/*
+=================
+fire_qc_nail
+
+The Quake Champions Nailgun: one nail at g_nailspeed along the aim, no
+spread or bounce, g_damage_ng and a small splash.
+=================
+*/
+gentity_t *fire_qc_nail( gentity_t *self, vec3_t start, vec3_t dir ) {
+	gentity_t	*bolt;
+
+	bolt = G_SpawnMissile( self, start, dir, g_nailspeed.integer );
+	bolt->classname = "nail";
+	bolt->nextthink = level.time + 4500;
+	bolt->s.weapon = WP_NAILGUN;
+	bolt->s.otherEntityNum = self->s.number;
+	bolt->s.pos.trType = TR_LINEAR;
+	bolt->damage = (int)g_damage_ng.value;
+	bolt->splashDamage = QC_NAIL_SPLASH_DAMAGE;
+	bolt->splashRadius = QC_NAIL_SPLASH_RADIUS;
+	bolt->methodOfDeath = MOD_NAIL;
+	bolt->splashMethodOfDeath = MOD_NAIL;
+	QC_MissileSize( bolt, QC_NAIL_RADIUS );
+	return bolt;
+}
+
+/*
+=================
+fire_qc_bolt
+
+One Tri-bolt bolt: arcs down while flying and sticks to walls and floors.
+It explodes after QC_BOLT_FUSE msec, on a direct hit, or when an enemy
+touches a stuck bolt.
+=================
+*/
+gentity_t *fire_qc_bolt( gentity_t *self, vec3_t start, vec3_t dir ) {
+	gentity_t	*bolt;
+
+	bolt = G_SpawnMissile( self, start, dir, (int)g_velocity_gl.value );
+	bolt->classname = "bolt";
+	bolt->nextthink = level.time + QC_BOLT_FUSE;
+	bolt->s.weapon = WP_GRENADE_LAUNCHER;
+	bolt->s.otherEntityNum = self->s.number;
+	bolt->s.generic1 = QC_BOLT_MARKER;
+	// Approximate the drop in the 2026-11-30 070429 reference recording.
+	bolt->s.pos.trType = TR_QL_ACCEL;
+	bolt->s.pos.gravity = 400.0f;
+	bolt->damage = (int)g_damage_gl.value;
+	bolt->splashDamage = (int)g_splashdamage_gl.value;
+	bolt->splashRadius = (int)g_splashradius_gl.value;
+	bolt->methodOfDeath = MOD_GRENADE;
+	bolt->splashMethodOfDeath = MOD_GRENADE_SPLASH;
+	bolt->s.clientNum = self->s.clientNum;
 	return bolt;
 }
 

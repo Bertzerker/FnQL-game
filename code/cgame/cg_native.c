@@ -10,6 +10,7 @@ or (at your option) any later version.
 */
 #include "cg_local.h"
 #include "cg_native.h"
+#include "../game/bg_fnql_ext.h"
 #include "../game/fnql_module.h"
 #include "../../version/fnql_game_version.h"
 
@@ -416,8 +417,11 @@ void trap_S_ClearLoopingSounds(qboolean killall) {
     else cgi->ClearLoopingFrame();
 }
 void trap_SetUserCmdValue(int weapon, float sensitivity) {
-	cgi->SetUserCmd(weapon, cg.weaponPrimary > WP_NONE && cg.weaponPrimary < WP_NUM_WEAPONS ?
-        cg.weaponPrimary : WP_NONE, sensitivity, cg.userCmdFov);
+    int primary = cg.weaponPrimary > WP_NONE && cg.weaponPrimary < WP_NUM_WEAPONS ?
+        cg.weaponPrimary : WP_NONE;
+    if (cgs.qcMode && weapon == WP_HEAVY_MACHINEGUN && cg.zoomed &&
+        (CG_FnQLExtensions() & FNQL_EXT_HMG_ZOOM)) primary |= QC_CMD_HMG_ZOOM;
+    cgi->SetUserCmd(weapon, primary, sensitivity, cg.userCmdFov);
 }
 /* Retail looping sounds are submitted each frame. */
 void trap_S_AddRealLoopingSound(int entity, const vec3_t origin, const vec3_t velocity, sfxHandle_t sound) {

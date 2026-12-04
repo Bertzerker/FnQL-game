@@ -197,6 +197,7 @@ typedef struct bot_state_s
 	int cs;											//chat state of the bot
 	int ws;											//weapon state of the bot
 	//
+	int deployableEnemy;  // last deployable selected as a battle target
 	int enemy;										//enemy entity number
 	int enemyheard;									//the enemy was found by hearing, not sight (retail bs+0x248c)
 	int lastenemyareanum;							//last reachability area the enemy was in

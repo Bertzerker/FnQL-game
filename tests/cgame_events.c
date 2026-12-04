@@ -123,6 +123,10 @@ void trap_S_StartSound(const vec3_t origin, int entity, int channel, sfxHandle_t
     CHECK(!origin);
     ++plays; lastEntity = entity; lastChannel = channel; lastSound = sound;
 }
+sfxHandle_t CG_QCActionSound(int client, qcActionSound_t cue) {
+    CHECK(client == 7 && cue == QCS_STEP);
+    return cgs.qcActive ? 101 : 0;
+}
 sfxHandle_t CG_CustomSound(int client, const char *name) {
     CHECK(client == 7 && !strcmp(name, "*drown.wav"));
     return 77;
@@ -149,6 +153,9 @@ int main(void) {
     CHECK(lastEntity == 7 && lastChannel == CHAN_BODY && lastSound >= 1 && lastSound <= 4);
     event->event = EV_FOOTSTEP_WOOD;
     CHECK(CG_QL_EntityEvent(&cent) && lastSound >= 5 && lastSound <= 8);
+    cgs.qcActive = qtrue;
+    CHECK(CG_QL_EntityEvent(&cent) && plays == 4 && lastSound >= 5 && lastSound <= 8);
+    cgs.qcActive = qfalse;
     event->event = EV_DROWN;
     CHECK(CG_QL_EntityEvent(&cent) && lastChannel == CHAN_VOICE && lastSound == 77);
     event->event = EV_POWERUP_ARMORREGEN; cg.time = 1000;

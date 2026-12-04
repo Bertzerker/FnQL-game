@@ -637,6 +637,21 @@ void player_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int
 		return;
 	}
 
+	if ( client->afterlivePeekerNum ) {
+		G_StartPeekerCooldown( self );
+		G_EndPeeker( self );
+	}
+	G_EndAfterliveGhost( self );
+	G_ResetAfterliveFlame( self );
+	G_ResetAfterliveInject( self );
+	G_ResetAfterliveDual( self );
+	G_ResetClutch( self );
+	G_AfterliveBloodPunch( self, attacker, meansOfDeath );
+	G_ResetAfterliveHook( self );
+	G_ResetAfterliveBerserk( self );
+	G_QCPlayerDied( self );
+	G_WarpathPlayerDied( self, attacker );	// kill points, the demon drops the rune
+	G_DominationPlayerDied( self, attacker );	// Domination kill score when enabled
 	// a training bot owns up to its own death
 	if ( ( self->r.svFlags & SVF_BOT ) && ( bot_training.integer == 1 || bot_training.integer == 2 ) ) {
 		trap_EA_Command( client->ps.clientNum, "say Oops! Um... I meant to do that! Just don't you do it, ok?" );
@@ -792,6 +807,7 @@ void player_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int
 		G_ReturnCarriedFlag( client );
 	} else {
 		TossClientItems( self );
+		G_DropStroyentCell( self, attacker );
 	}
 #ifdef MISSIONPACK
 	if ( g_gametype.integer == GT_HARVESTER && meansOfDeath != MOD_SWITCHTEAM ) {
@@ -974,7 +990,8 @@ static int G_ArmorSave( gentity_t *ent, int damage, int dflags ) {
 
 	if ( client->ps.stats[STAT_PERSISTANT_POWERUP] == PP_ARMORREGEN ) {
 		protection = 0.75;
-	} else if ( !armor_tiered.integer || g_gametype.integer == GT_CLAN_ARENA ) {
+	} else if ( !armor_tiered.integer || g_gametype.integer == GT_CLAN_ARENA || g_qcMode.integer ) {
+		// QC modes have no armor tiers (stats[STAT_ARMOR_TIER] is the maximum)
 		protection = 0.66;
 	} else {
 		switch ( client->ps.stats[STAT_ARMOR_TIER] ) {
@@ -1358,7 +1375,10 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 	int			i;
 	vec3_t		bouncedir, impactpoint;
 
-	if ( !targ->takedamage ) {
+	if ( !targ->takedamage || G_AfterliveGhostBlocksDamage( targ, mod ) || G_AfterliveFireBlocksDamage( targ, mod )
+		|| G_AfterliveTotemBlocksDamage( targ, attacker ) || G_AfterliveTurretProtected( targ, attacker )
+		|| G_PeekerBlocksDamage( targ, attacker )
+		|| G_ClutchBlocks( targ, attacker, dir, dflags, mod ) ) {
 		return;
 	}
 
@@ -1391,6 +1411,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 	if ( !attacker ) {
 		attacker = &g_entities[ENTITYNUM_WORLD];
 	}
+	// a DOOM Slayer in Berserk punches for 75
+	damage = G_AfterliveBerserkDamage( targ, attacker, damage, mod );
 
 	// pmove_noPlayerClip: players pass through and cannot hurt each other
 	if ( pmove_noPlayerClip.integer && attacker->client && client && targ != attacker ) {
@@ -1457,6 +1479,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 	if ( attacker->client && attacker != targ ) {
 		damage = G_Handicap( attacker ) * damage / 100;
 	}
+	// Warpath: the demon hits harder and is shielded at first
+	damage = G_WarpathScaleDamage( targ, attacker, damage );
 
 	// figure momentum add, even if the damage won't be taken
 	if ( knockback && client ) {
@@ -1552,10 +1576,21 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 		}
 	}
 
+	if ( client && client->pers.afterliveClass == AL_CLASS_SCALEBEARER && attacker != targ &&
+		attacker->client && !(dflags & DAMAGE_NO_PROTECTION) && mod != MOD_TELEFRAG &&
+		client->afterliveAbilityReadyTime - level.time > AFTERLIVE_RUSH_COOLDOWN - AFTERLIVE_RUSH_DURATION ) {
+		damage = (damage + 1) / 2;
+	}
+
 	// always give half damage if hurting self, except in instagib
 	// calculated after knockback, so rocket jumping works
 	if ( targ == attacker && !g_instaGib.integer ) {
+		const afterliveClass_t *playerClass = G_AfterliveClass( targ );
 		damage = (int)( damage * 0.5 );
+		if ( playerClass && playerClass->passive == AL_PASSIVE_SELF_DAMAGE
+			&& ( dflags & DAMAGE_RADIUS ) ) {
+			damage /= 4;
+		}
 	}
 
 	if ( damage < 1 ) {
@@ -1709,6 +1744,10 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 		if ( client && take > 0 ) {
 			G_DropDamagedHealth( targ, attacker, take + ( targ->health < 0 ? targ->health : 0 ) );
 		}
+		// Charring: a Death Knight's gauntlet sets the target on fire.
+		if ( client && take > 0 && g_afterliveClasses.integer ) {
+			G_AfterliveCharring( targ, attacker, mod );
+		}
 
 		// vampiric damage heals the attacker, up to twice their max health
 		if ( g_vampiricDamage.value != 0.0f && attacker->client && client && attacker != targ
@@ -1734,7 +1773,7 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 			}
 		}
 
-		if ( client && armor_tiered.integer && client->ps.stats[STAT_ARMOR] <= 0 ) {
+		if ( client && armor_tiered.integer && !g_qcMode.integer && client->ps.stats[STAT_ARMOR] <= 0 ) {
 			client->ps.stats[STAT_ARMOR_TIER] = 0;
 		}
 
@@ -1862,6 +1901,9 @@ static qboolean RadiusDamage( const vec3_t origin, gentity_t *inflictor, gentity
 	qboolean	hitClient = qfalse;
 
 	radius = inflictor->splashRadius;
+	if ( g_debugDamage.integer && inflictor->s.weapon == WP_ROCKET_LAUNCHER ) {
+		G_Printf( "Rocket splash %.1f %.1f %.1f radius %.1f\n", origin[0], origin[1], origin[2], radius );
+	}
 	for ( i = 0 ; i < 3 ; i++ ) {
 		mins[i] = origin[i] - radius;
 		maxs[i] = origin[i] + radius;
@@ -1923,8 +1965,14 @@ static qboolean RadiusDamage( const vec3_t origin, gentity_t *inflictor, gentity
 		if ( g_playerCylinders.integer && trace && trace->fraction == 0.0f && ent != attacker ) {
 			G_Damage( ent, inflictor, attacker, kick, (float *)origin, inflictor->damage, 0, inflictor->methodOfDeath );
 		} else {
-			G_Damage( ent, inflictor, attacker, kick, (float *)origin,
-				(int)( ( 1.0 - (double)dist / damageRadius ) * inflictor->splashDamage ),
+			int points = (int)( ( 1.0 - (double)dist / damageRadius ) * inflictor->splashDamage );
+			// QC splash never falls below 10 at the edge: Rocket Launcher
+			// 10-100, Tri-bolt 10-35 per bolt (Church of Quake, Feb 2026)
+			if ( g_qcMode.integer && points < 10 && ( inflictor->s.weapon == WP_ROCKET_LAUNCHER
+				|| ( inflictor->s.weapon == WP_GRENADE_LAUNCHER && inflictor->s.generic1 == QC_BOLT_MARKER ) ) ) {
+				points = 10;
+			}
+			G_Damage( ent, inflictor, attacker, kick, (float *)origin, points,
 				DAMAGE_RADIUS, inflictor->splashMethodOfDeath );
 		}
 	}

@@ -1098,13 +1098,14 @@ static int CG_DrawPickupItem( int y ) {
 	if ( value ) {
 		fadeColor = CG_FadeColorTime( cg.itemPickupTime, 3000, 250 );
 		if ( fadeColor ) {
+			const char *name = cg.itemPickupStroyent ? "Stroyent Cell" : bg_itemlist[ value ].pickup_name;
 			CG_RegisterItemVisuals( value );
 			trap_R_SetColor( fadeColor );
 			CG_DrawPic( cgs.screenXmin + 8, y, PICKUP_ICON_SIZE, PICKUP_ICON_SIZE, cg_items[ value ].icon );
 			if ( cg.itemPickupCount > 1 ) {
-				text = va( "%s x%i", bg_itemlist[ value ].pickup_name, cg.itemPickupCount );
+				text = va( "%s x%i", name, cg.itemPickupCount );
 			} else {
-				text = bg_itemlist[ value ].pickup_name;
+				text = name;
 			}
 
 			CG_DrawString( cgs.screenXmin + PICKUP_ICON_SIZE + 16, y + (PICKUP_ICON_SIZE/2 - PICKUP_TEXT_SIZE/2), 
@@ -1581,6 +1582,7 @@ CG_DrawCrosshair
 =================
 */
 static void CG_DrawCrosshair( void ) {
+	if ( CG_WeaponScope() ) return;  // The optic already carries its aiming dot.
 	// retail 0x1000c2a0: colour, brightness, pulse and hit styles
 	CG_DrawQLCrosshair();
 }
@@ -1900,6 +1902,11 @@ static void CG_Draw2D( stereoFrame_t stereoFrame )
 	}
 
 	CG_DrawDamagePlums();
+	CG_DrawAfterliveOverlay();
+	CG_DrawAfterliveInjectOverlay();
+	CG_DrawAfterliveBerserkOverlay();
+	CG_DrawWarpathOverlay();
+	CG_DrawDominationOverlay();
 	CG_DrawRaceMarkers();
 	CG_DrawPointsOfInterest();
 	CG_DrawOverheadNames();
@@ -1940,6 +1947,7 @@ static void CG_Draw2D( stereoFrame_t stereoFrame )
 			CG_DrawStatusBar();
 #endif
       
+			CG_DrawAfterliveHud();
 			CG_DrawAmmoWarning();
 
 #ifdef MISSIONPACK
@@ -2233,5 +2241,15 @@ void CG_DrawActive( stereoFrame_t stereoView ) {
 	}
 
 	// draw status bar and other floating elements
+	{
+		qhandle_t scope = CG_WeaponScope();
+		if ( scope && !cg.levelShot ) {
+			float aspect = (float)cg.refdef.width / cg.refdef.height;
+			// One texel scale in both axes. The clamped outer edge covers wide views.
+			trap_R_SetColor( NULL );
+			trap_R_DrawStretchPic( cg.refdef.x, cg.refdef.y, cg.refdef.width, cg.refdef.height,
+				0.5f - aspect * 0.5f, 0, 0.5f + aspect * 0.5f, 1, scope );
+		}
+	}
  	CG_Draw2D( stereoView );
 }

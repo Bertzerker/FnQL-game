@@ -612,6 +612,106 @@ static qboolean PM_CheckJump( qboolean inAir ) {
 }
 
 /*
+=============
+PM_CheckAfterliveWallJump
+
+Nyx's Wall Jump (QC): jump in the air near a wall.  The wall is looked for
+along the wish direction and then to the front, back and sides of the view,
+AL_WALLJUMP_REACH units out, so running along a wall is enough.  The jump
+sets the height (it stops a jump pad's push) and keeps the momentum: the
+speed along the wall stays, motion into the wall is turned away from it, and
+the player leaves the wall at AL_WALLJUMP_PUSH at least.  Cooldown
+AL_WALLJUMP_COOLDOWN, reset on landing (PM_CrashLand clears doubleJumped);
+in the air jumpTime is the time of the last wall jump.
+=============
+*/
+#define AL_WALLJUMP_REACH		8.0f
+#define AL_WALLJUMP_GROUND_CLEARANCE 24.0f
+#define AL_WALLJUMP_PUSH		100.0f
+#define AL_WALLJUMP_COOLDOWN	3000
+
+static qboolean PM_AfterliveWallTrace( const vec3_t dir, trace_t *wall ) {
+	vec3_t end, mins;
+	trace_t tr;
+
+	if ( !DotProduct( dir, dir ) ) {
+		return qfalse;
+	}
+	VectorMA( pm->ps->origin, AL_WALLJUMP_REACH, dir, end );
+	// A riser next to the feet is not a wall beside the torso.
+	VectorCopy( pm->mins, mins );
+	mins[2] = 0;
+	pm->trace( &tr, pm->ps->origin, mins, pm->maxs, end, pm->ps->clientNum, MASK_SOLID );
+	if ( tr.startsolid || tr.allsolid || tr.fraction == 1.0f
+		|| fabsf( tr.plane.normal[2] ) > 0.2f || ( tr.surfaceFlags & (SURF_SKY | SURF_SLICK) ) ) {
+		return qfalse;
+	}
+	if ( wall->fraction <= tr.fraction ) {
+		return qfalse;			// a nearer wall was found already
+	}
+	*wall = tr;
+	return qtrue;
+}
+
+static void PM_CheckAfterliveWallJump( const vec3_t wishdir ) {
+	trace_t wall, ground;
+	vec3_t flatForward, flatRight, dir, away, below;
+	float outward, push;
+	int i;
+	qboolean canJump;
+
+	if ( pm->ps->pm_type != PM_NORMAL || pm->ps->groundEntityNum != ENTITYNUM_NONE ||
+		pm->cmd.upmove < 10 || ( pm->ps->pm_flags & PMF_JUMP_HELD ) ) {
+		return;
+	}
+	// Consume this press even when no wall is in range. A held button can
+	// still repeat ground jumps via Auto-Hop.
+	canJump = PM_CanJump();
+	pm->ps->pm_flags |= PMF_JUMP_HELD;
+	if ( !canJump ) {
+		return;
+	}
+
+	if ( pm->ps->doubleJumped && pm->cmd.serverTime - pm->ps->jumpTime < AL_WALLJUMP_COOLDOWN ) {
+		return;
+	}
+	VectorSet( flatForward, pml.forward[0], pml.forward[1], 0 );
+	VectorSet( flatRight, pml.right[0], pml.right[1], 0 );
+	PM_VectorNormalize( flatForward );
+	PM_VectorNormalize( flatRight );
+
+	memset( &wall, 0, sizeof( wall ) );
+	wall.fraction = 2.0f;
+	PM_AfterliveWallTrace( wishdir, &wall );
+	for ( i = 0; i < 4; i++ ) {
+		VectorScale( ( i & 2 ) ? flatRight : flatForward, ( i & 1 ) ? -1.0f : 1.0f, dir );
+		PM_AfterliveWallTrace( dir, &wall );
+	}
+	if ( wall.fraction > 1.0f ) {
+		return;
+	}
+
+	// Check the current tread under Nyx, including when jumping along a stairwell wall.
+	VectorCopy( pm->ps->origin, below );
+	below[2] -= AL_WALLJUMP_GROUND_CLEARANCE;
+	pm->trace( &ground, pm->ps->origin, pm->mins, pm->maxs, below, pm->ps->clientNum, MASK_SOLID );
+	if ( ground.startsolid || ground.allsolid ||
+		( ground.fraction < 1.0f && ground.plane.normal[2] >= MIN_WALK_NORMAL ) ) {
+		return;
+	}
+
+	VectorSet( away, wall.plane.normal[0], wall.plane.normal[1], 0 );
+	PM_VectorNormalize( away );
+	PM_DoJump();
+	// along the wall unchanged; into the wall becomes away from it, at least the push
+	outward = pm->ps->velocity[0] * away[0] + pm->ps->velocity[1] * away[1];
+	push = fabsf( outward ) > AL_WALLJUMP_PUSH ? fabsf( outward ) : AL_WALLJUMP_PUSH;
+	pm->ps->velocity[0] += ( push - outward ) * away[0];
+	pm->ps->velocity[1] += ( push - outward ) * away[1];
+	pm->ps->doubleJumped = 1;
+}
+
+/*
 ===================
 PM_CalcWish
 
@@ -971,6 +1071,9 @@ static void PM_AirMove( void ) {
 
 	PM_FlightThrust();
 
+	if ( ( pm->ps->pm_flags & PMF_AFTERLIVE_WALLJUMP ) == PMF_AFTERLIVE_WALLJUMP ) {
+		PM_CheckAfterliveWallJump( wishdir );
+	}
 	if ( pm->ps->pm_flags & PMF_DOUBLE_JUMP ) {
 		PM_CheckJump( qtrue );
 	}
@@ -1384,7 +1487,8 @@ static void PM_CrashLand( void ) {
 	// start footstep cycle over
 	pm->ps->bobCycle = 0;
 
-	if ( pm->ps->pm_flags & PMF_DOUBLE_JUMP ) {
+	if ( (pm->ps->pm_flags & PMF_DOUBLE_JUMP)
+		|| (pm->ps->pm_flags & PMF_AFTERLIVE_WALLJUMP) == PMF_AFTERLIVE_WALLJUMP ) {
 		pm->ps->doubleJumped = 0;
 	}
 }
@@ -2077,8 +2181,14 @@ static void PM_Weapon( void ) {
 
 	// fire weapon
 	PM_AddEvent( EV_FIRE_WEAPON );
-
-	addTime = pm->settings->weaponReload[ps->weapon];
+	if ( bg_qcMode && ps->weapon == WP_HEAVY_MACHINEGUN && (pm->cmd.weaponPrimary & QC_CMD_HMG_ZOOM) ) {
+		addTime = QC_HMG_ZOOM_REFIRE;
+	} else {
+		addTime = pm->settings->weaponReload[ps->weapon];
+	}
+	if ( pm->afterliveDualUntil > ps->commandTime && ps->weapon != WP_GRAPPLING_HOOK ) {
+		addTime = (addTime + 1) / 2;
+	}
 	if ( ps->weapon == WP_CHAINGUN ) {
 		if ( ps->stats[STAT_CHAINGUN_SPINUP] < 1000 ) {
 			addTime *= 2;
@@ -2244,11 +2354,11 @@ static void PM_SetMovementProfile( pmoveProfile_t *profile ) {
 		profile->strafeWishSpeed = 35.0f;
 	} else {
 		profile->airControl = 0.0f;
-		profile->airAccel = 1.0f;
+		profile->airAccel = (pm->ps->pm_flags & PMF_AFTERLIVE_RAMPJUMP) == PMF_AFTERLIVE_GRASSHOPPER ? 1.3f : 1.0f;
 		profile->airStopAccel = 1.0f;
 		profile->strafeAccel = 1.0f;
 		profile->walkAccel = 10.0f;
-		profile->chainJump = 1;
+		profile->chainJump = (pm->ps->pm_flags & PMF_AFTERLIVE_VQ3) ? 0 : 1;
 		profile->circleStrafeFriction = 6.0f;
 		profile->strafeWishSpeed = 400.0f;
 	}
@@ -2297,7 +2407,7 @@ void PmoveSingle (pmove_t *pmove) {
 	c_pmove++;
 
 	// clear results
-	pm->numtouch = 0;
+	if ( !pm->afterliveRushing ) pm->numtouch = 0;
 	pm->watertype = 0;
 	pm->waterlevel = 0;
 
@@ -2369,8 +2479,10 @@ void PmoveSingle (pmove_t *pmove) {
 	PM_UpdateViewAngles( pm->ps, &pm->cmd );
 
 	// mirror the loadout choice for the server, follow/demo HUDs and prediction
-	if ( pm->cmd.weaponPrimary >= 1 && pm->cmd.weaponPrimary < WP_NUM_WEAPONS ) {
-		pm->ps->weaponPrimary = pm->cmd.weaponPrimary;
+	{
+		int primary = pm->cmd.weaponPrimary;
+		if ( bg_qcMode ) primary &= ~QC_CMD_HMG_ZOOM;
+		if ( primary >= 1 && primary < WP_NUM_WEAPONS ) pm->ps->weaponPrimary = primary;
 	}
 	if ( pm->cmd.fov >= 10 && pm->cmd.fov <= 130 ) {
 		pm->ps->fov = pm->cmd.fov;
@@ -2503,6 +2615,8 @@ void Pmove (pmove_t *pmove) {
 	static pmoveSettings_t	defaultSettings;
 	static qboolean			defaultSettingsReady;
 	int			finalTime;
+	pmoveSettings_t classSettings;
+	const pmoveSettings_t *originalSettings;
 
 	if ( !pmove->settings ) {
 		if ( !defaultSettingsReady ) {
@@ -2512,6 +2626,7 @@ void Pmove (pmove_t *pmove) {
 		pmove->settings = &defaultSettings;
 	}
 
+	pmove->numtouch = 0;
 	finalTime = pmove->cmd.serverTime;
 
 	if ( finalTime < pmove->ps->commandTime ) {
@@ -2522,6 +2637,22 @@ void Pmove (pmove_t *pmove) {
 		pmove->ps->commandTime = finalTime - 1000;
 	}
 
+	originalSettings = pmove->settings;
+	if ( pmove->ps->pm_flags & PMF_AFTERLIVE_MOVE_BITS ) {
+		classSettings = *originalSettings;
+		if ( pmove->ps->pm_flags & PMF_AFTERLIVE_VQ3 ) {
+			classSettings.jumpVelocity = JUMP_VELOCITY;
+			classSettings.stepHeight = 18.0f;
+			classSettings.jumpTimeDeltaMin = 0;
+			classSettings.rampJump = classSettings.stepJump = classSettings.crouchStepJump = 0;
+			classSettings.walkFriction = 6.0f;
+		}
+		if ( (pmove->ps->pm_flags & PMF_AFTERLIVE_MOVE_BITS) == PMF_AFTERLIVE_RAMPJUMP ) {
+			classSettings.rampJump = 1;
+			classSettings.rampJumpScale = 1.0f;
+		}
+		pmove->settings = &classSettings;
+	}
 	pmove->ps->pmove_framecount = (pmove->ps->pmove_framecount+1) & ((1<<PS_PMOVEFRAMECOUNTBITS)-1);
 
 	// chop the move up if it is too long, to prevent framerate
@@ -2540,4 +2671,5 @@ void Pmove (pmove_t *pmove) {
 			pmove->cmd.upmove = 20;
 		}
 	}
+	pmove->settings = originalSettings;
 }

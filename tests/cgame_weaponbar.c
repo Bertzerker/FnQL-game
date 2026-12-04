@@ -105,6 +105,31 @@ int main(void) {
     cg.predictedPlayerState.stats[STAT_HEALTH]=0; Run(); CHECK(!nPics); cg.predictedPlayerState.stats[STAT_HEALTH]=100;
     cg.snap=NULL; Run(); CHECK(!nPics && !nTexts);
     for(i=0;i<4;++i) NEAR(tint[i],1);
+    // Full-bar precaching must not reintroduce a second slot after an upgrade.
+    Reset();
+    cgs.qcMode=bg_qcMode=qtrue;
+    cg_drawFullWeaponBar.integer=1;
+    for (int family=1; family<=3; ++family) {
+        int starter=BG_QCStarterWeapon(family), upgrade=BG_QCUpgradeWeapon(family);
+        playerState_t *ps=&snapshot.ps;
+        ps->stats[STAT_WEAPONS]=1<<starter;
+        ps->weapon=starter;
+        ps->ammo[starter]=5;
+        CG_RegisterWeapon(upgrade);
+        Run();
+        CHECK(Pic(100+starter)>=0 && Pic(100+upgrade)<0);
+        ps->stats[STAT_WEAPONS]|=1<<upgrade;
+        ps->ammo[upgrade]=3;
+        BG_QCMergeWeaponFamilies(ps);
+        CHECK(ps->weapon==upgrade && ps->ammo[upgrade]==8 && ps->ammo[starter]==0);
+        CHECK(ps->stats[STAT_WEAPONS]==(1<<upgrade));
+        CHECK(BG_QCAmmoWeapon(ps,starter)==upgrade);
+        Run();
+        CHECK(Pic(100+upgrade)>=0 && Pic(100+starter)<0);
+        ps->stats[STAT_WEAPONS]|=1<<starter;
+        BG_QCMergeWeaponFamilies(ps);
+        CHECK(ps->stats[STAT_WEAPONS]==(1<<upgrade) && ps->ammo[upgrade]==8);
+    }
     puts("weapon bar: persistent/strip/legacy layouts, ammo, follow, anchors and bounds passed");
     return 0;
 }

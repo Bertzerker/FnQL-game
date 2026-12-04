@@ -172,6 +172,10 @@ void CG_ParseServerinfo( void ) {
 
 	info = CG_ConfigString( CS_SERVERINFO );
 	cgs.gametype = atoi( Info_ValueForKey( info, "g_gametype" ) );
+	cgs.qcMode = atoi( Info_ValueForKey( info, "g_qcMode" ) );
+	BG_SetQCMode( cgs.qcMode );
+	cgs.qcActive = cgs.qcMode || atoi( Info_ValueForKey( info, "g_afterliveClasses" ) );
+	cgs.warpath = atoi( Info_ValueForKey( info, "g_warpath" ) ) != 0;
 	/* Retail 10048967: installed HUDs select mode-specific panels here. */
 	trap_Cvar_Set( "cg_gametype", va( "%i", cgs.gametype ) );
 	trap_Cvar_Set( "ui_gametype", va( "%i", cgs.gametype ) );
@@ -500,6 +504,30 @@ static void CG_MapRestart( void ) {
 
 	cg.rewardTime = 0;
 	cg.rewardStack = 0;
+	cg.afterliveGhostUntil = cg.afterliveGhostEnd = 0;
+	cg.afterliveOrbFlashUntil = 0;
+	cg.afterliveHudClass = AL_CLASS_STOCK;
+	cg.afterliveSightUntil = cg.afterliveSightCount = 0;
+	CG_ResetAfterliveFlames();
+	CG_ResetAfterliveInject();
+	memset( cg.barrierUntil, 0, sizeof(cg.barrierUntil) );
+	memset( cg.drillBeam, 0, sizeof(cg.drillBeam) );
+	memset( cg.drillUntil, 0, sizeof(cg.drillUntil) );
+	memset(cg.trailUntil,0,sizeof(cg.trailUntil));
+	memset(cg.trailBlastUntil,0,sizeof(cg.trailBlastUntil));
+	memset( cg.ghostPoseUntil, 0, sizeof(cg.ghostPoseUntil) );
+	memset( cg.grenadePoseUntil, 0, sizeof(cg.grenadePoseUntil) );
+	memset( cg.afterliveGrenadeUntil, 0, sizeof(cg.afterliveGrenadeUntil) );
+	memset( cg.flamePoseUntil, 0, sizeof(cg.flamePoseUntil) );
+	memset( cg.sentryPoseUntil, 0, sizeof(cg.sentryPoseUntil) );
+	memset( cg.totemPoseUntil, 0, sizeof(cg.totemPoseUntil) );
+	memset( cg.acidPoseUntil, 0, sizeof(cg.acidPoseUntil) );
+	memset( cg.rushPoseUntil, 0, sizeof(cg.rushPoseUntil) );
+	memset( cg.sightPoseUntil, 0, sizeof(cg.sightPoseUntil) );
+	memset( cg.injectionPoseUntil, 0, sizeof(cg.injectionPoseUntil) );
+	memset( cg.orbPoseUntil, 0, sizeof(cg.orbPoseUntil) );
+	memset( cg.afterliveDualUntil, 0, sizeof(cg.afterliveDualUntil) );
+	CG_ResetAfterliveBerserk();
 	cg.intermissionStarted = qfalse;
 	cg.matchEnded = qfalse;
 	CG_ResetRace(qtrue, qfalse);
@@ -1061,7 +1089,8 @@ static void CG_ServerCommand( void ) {
 	}
 
 	// FnQL extension commands (sent only to clients that answered fnql_game)
-	if ( CG_FnQLExtCommand( cmd ) ) {
+	if ( CG_FnQLExtCommand( cmd ) || CG_AfterliveServerCommand( cmd ) || CG_AfterliveFlameCommand( cmd ) || CG_AfterliveInjectCommand( cmd )
+		|| CG_AfterliveBerserkCommand( cmd ) || CG_WarpathCommand( cmd ) ) {
 		return;
 	}
 

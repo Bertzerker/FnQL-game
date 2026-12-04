@@ -877,4 +877,48 @@ void PerpendicularVector( vec3_t dst, const vec3_t src )
 	VectorNormalize( dst );
 }
 
+/* Retail slider callback 0x10011240, palette data at 0x1002bb88.
+ * The palette is an interoperability fact; interpolation is bounded here
+ * instead of permitting the retail index to wrap outside the palette. */
+unsigned int Q_PaletteSliderColor(float value) {
+    static const unsigned int palette[] = {
+        0x800000ff, 0x802300ff, 0x804000ff, 0x805e00ff, 0x808000ff,
+        0x5e8000ff, 0x408000ff, 0x238000ff, 0x008000ff, 0x008023ff,
+        0x008040ff, 0x00805eff, 0x008080ff, 0x005e80ff, 0x004080ff,
+        0x002380ff, 0x000080ff, 0x230080ff, 0x400080ff, 0x5e0080ff,
+        0x800080ff, 0x80005eff, 0x800040ff, 0x800023ff, 0x808080ff, 0x404040ff
+    };
+    float position = value <= 1 ? 0 : value * .25f, fraction;
+    unsigned int packed = 0;
+    int index, shift;
+    if (position >= 25) return palette[25];
+    index = (int)position; fraction = position - index;
+    for (shift = 0; shift <= 24; shift += 8) {
+        float a = (float)((palette[index] >> shift) & 255);
+        float b = (float)((palette[index + 1] >> shift) & 255);
+        packed |= (unsigned int)(a + (b - a) * fraction + .5f) << shift;
+    }
+    return packed;
+}
 
+/* Stored and displayed in head, torso, legs order. */
+void Q_ParsePlayerPalette(const char *text, int hues[3]) {
+    int part;
+    char tail;
+    if (sscanf(text, "%3d %3d %3d %c", &hues[0], &hues[1], &hues[2], &tail) == 3) {
+        for (part = 0; part < 3; ++part)
+            if (hues[part] < 1 || hues[part] > 100) break;
+        if (part == 3) return;
+    }
+    hues[0] = hues[1] = hues[2] = 96;
+}
+
+void Q_PlayerPaletteRGBA(int hue, int scale, byte rgba[4]) {
+    unsigned int packed = Q_PaletteSliderColor(hue);
+    int channel;
+    for (channel = 0; channel < 3; ++channel) {
+        int value = ((packed >> (24 - 8 * channel)) & 255) * scale;
+        rgba[channel] = value > 255 ? 255 : (byte)value;
+    }
+    rgba[3] = 255;
+}

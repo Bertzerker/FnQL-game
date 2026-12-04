@@ -153,6 +153,7 @@ void SP_path_corner (gentity_t *self);
 
 void SP_misc_teleporter_dest (gentity_t *self);
 void SP_misc_model(gentity_t *ent);
+void SP_misc_peeker(gentity_t *ent);
 void SP_misc_portal_camera(gentity_t *ent);
 void SP_misc_portal_surface(gentity_t *ent);
 
@@ -285,12 +286,20 @@ qboolean G_CallSpawn( gentity_t *ent ) {
 		return qfalse;
 	}
 
+	// the QC modes swap Quake Live only weapons and ammo for QC items
+	ent->classname = (char *)G_QCSpawnClassname( ent->classname );
+
 	// check item spawn functions
 	for ( item=bg_itemlist+1 ; item->classname ; item++ ) {
 		if ( !strcmp(item->classname, ent->classname) ) {
 			G_SpawnItem( ent, item );
 			return qtrue;
 		}
+	}
+
+	if ( ( g_afterliveClasses.integer || g_qcMode.integer ) && !strcmp( ent->classname, "misc_peeker" ) ) {
+		SP_misc_peeker( ent );
+		return qtrue;
 	}
 
 	// check normal spawn functions
@@ -418,7 +427,7 @@ Parses a whitespace-separated gametype token list.
 ===================
 */
 int G_SpawnGametypeMask( const char *list ) {
-	const char *p = list;
+	char *p = (char *)list; // COM_ParseExt advances the cursor without writing to the input.
 	const char *token;
 	int mask = 0;
 	int i;
@@ -446,7 +455,7 @@ qagamex86 0x10065f30): items whose row marks this gametype, and the obelisks
 in Attack and Defend.
 ===================
 */
-static qboolean G_SpawnFilterExempt( const char *classname ) {
+static qboolean G_SpawnFilterExempt( const char *classname, int filterMode ) {
 	const gitem_t *item;
 
 	if ( !classname || !classname[0] ) {
@@ -454,7 +463,7 @@ static qboolean G_SpawnFilterExempt( const char *classname ) {
 	}
 	for ( item = bg_itemlist + 1; item->classname; item++ ) {
 		if ( !strcmp( item->classname, classname ) ) {
-			return ( item->retail[1] & ( 1 << g_gametype.integer ) ) ? qtrue : qfalse;
+			return ( item->retail[1] & ( 1 << filterMode ) ) ? qtrue : qfalse;
 		}
 	}
 	if ( g_gametype.integer == GT_ATTACK_DEFEND &&
@@ -469,7 +478,7 @@ void G_SpawnGEntityFromSpawnVars( void ) {
 	gentity_t	*ent;
 	char		*value;
 	qboolean	exempt;
-	const int	gametypeBit = 1 << ( g_gametype.integer + 1 );
+	int			filterMode = g_gametype.integer, gametypeBit;
 
 	// get the next free entity
 	ent = G_Spawn();
@@ -478,11 +487,25 @@ void G_SpawnGEntityFromSpawnVars( void ) {
 		G_ParseField( level.spawnVars[i][0], level.spawnVars[i][1], ent );
 	}
 
+	// QC modes drop what a map marks "notqc" (BloodRun QC maps, g_qc.c)
+	if ( G_QCSpawnFiltered() ) {
+		G_FreeEntity( ent );
+		return;
+	}
+
 	// Quake Live spawn filters (retail qagamex86 0x10066020): "notfree" in
 	// FFA, Duel and Race, "notteam" in team modes, then the "gametype" and
 	// "not_gametype" token lists.  Quake III's notsingle/notq3a/notta keys
 	// are not honoured by retail and are ignored here too.
-	exempt = G_SpawnFilterExempt( ent->classname );
+	// QC Domination and Warpath use the QC TDM pickup layout, including
+	// mode-specific alternatives in both BSP entities and .qcitems files.
+	if ( filterMode == GT_DOMINATION && g_qcMode.integer && g_domItemPickups.integer && ent->classname &&
+		( !strncmp( ent->classname, "weapon_", 7 ) || !strncmp( ent->classname, "ammo_", 5 ) ||
+		  !strncmp( ent->classname, "item_", 5 ) || !strncmp( ent->classname, "holdable_", 9 ) ) ) {
+		filterMode = GT_TEAM;
+	}
+	gametypeBit = 1 << ( filterMode + 1 );
+	exempt = G_SpawnFilterExempt( ent->classname, filterMode );
 	if ( !exempt ) {
 		G_SpawnInt( g_gametype.integer >= GT_TEAM ? "notteam" : "notfree", "0", &i );
 		if ( i ) {
@@ -754,10 +777,14 @@ void G_SpawnEntitiesFromString( void ) {
 	}
 	SP_worldspawn();
 
+	// QC modes: maps/<map>.qcitems replaces the map's items (g_qc.c)
+	G_QCLoadItemFile();
+
 	// parse ents
 	while( G_ParseSpawnVars() ) {
 		G_SpawnGEntityFromSpawnVars();
 	}	
+	G_QCSpawnItemFile();
 
 	level.spawning = qfalse;			// any future calls to G_Spawn*() will be errors
 }

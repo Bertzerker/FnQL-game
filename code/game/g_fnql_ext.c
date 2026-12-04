@@ -60,6 +60,9 @@ qboolean G_FnQLExtSend( int clientNum, unsigned extension, const char *text ) {
 	if ( !extension || !text || ( G_FnQLExtensions( clientNum ) & extension ) != extension ) {
 		return qfalse;
 	}
+	if ( ( extension & (FNQL_EXT_AFTERLIVE | FNQL_EXT_HUD) ) && !G_FnQLExtClient( clientNum )->pers.fnqlExtConfirmed ) {
+		return qfalse;
+	}
 	trap_SendServerCommand( clientNum, text );
 	return qtrue;
 }
@@ -111,10 +114,21 @@ void G_FnQLExtUserinfo( int clientNum, const char *userinfo ) {
 	previous = client->pers.fnqlExtensions;
 	protocol = G_FnQLExtIsBot( clientNum ) ? 0
 		: BG_FnQLExtParseProtocol( Info_ValueForKey( userinfo, FNQL_EXT_USERINFO_KEY ) );
-	offered = protocol >= 1 ? FNQL_EXT_SUPPORTED : 0;
+	offered = protocol >= 1 ? FNQL_EXT_HELLO : 0;
+	if ( offered && !strcmp( Info_ValueForKey( userinfo, FNQL_EXT_AFTERLIVE_KEY ), "1" ) ) {
+		offered |= FNQL_EXT_AFTERLIVE;
+		if ( !strcmp( Info_ValueForKey( userinfo, FNQL_EXT_HUD_KEY ), "1" ) ) {
+			offered |= FNQL_EXT_HUD;
+		}
+	}
 
+	if ( offered && !strcmp( Info_ValueForKey( userinfo, FNQL_EXT_HMG_ZOOM_KEY ), "1" ) ) {
+		offered |= FNQL_EXT_HMG_ZOOM;
+	}
 	client->pers.fnqlExtensions = offered;
 	if ( offered != previous ) {
+		client->afterliveHudSent = qfalse;
+		client->warpathPathSent = qfalse;
 		client->pers.fnqlExtConfirmed = qfalse;
 		if ( offered && client->pers.connected == CON_CONNECTED ) {
 			G_FnQLExtSendHello( clientNum );
@@ -137,6 +151,8 @@ void G_FnQLExtBegin( int clientNum ) {
 		return;
 	}
 	client->pers.fnqlExtConfirmed = qfalse;
+	client->afterliveHudSent = qfalse;
+		client->warpathPathSent = qfalse;
 	G_FnQLExtSendHello( clientNum );
 }
 
@@ -154,11 +170,26 @@ qboolean G_FnQLExtCommand( gentity_t *ent, const char *cmd ) {
 	int clientNum;
 	unsigned extensions;
 
-	if ( !ent || !ent->client || Q_stricmp( cmd, FNQL_EXT_CMD_ACK ) ) {
+	if ( !ent || !ent->client ) {
 		return qfalse;
 	}
 	clientNum = (int)( ent - g_entities );
 	extensions = G_FnQLExtensions( clientNum );
+	if ( !Q_stricmp( cmd, FNQL_EXT_CMD_RESEND ) ) {
+		// a level start gets its hello from ClientBegin; this is for a cgame
+		// restarted in the running level, which otherwise stays without the
+		// extensions (and the ability HUD) until the next map
+		if ( extensions && ent->client->pers.connected == CON_CONNECTED ) {
+			ent->client->pers.fnqlExtConfirmed = qfalse;
+			ent->client->afterliveHudSent = qfalse;
+			ent->client->warpathPathSent = qfalse;
+			G_FnQLExtSendHello( clientNum );
+		}
+		return qtrue;
+	}
+	if ( Q_stricmp( cmd, FNQL_EXT_CMD_ACK ) ) {
+		return qfalse;
+	}
 	if ( !extensions ) {
 		return qfalse;
 	}

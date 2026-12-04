@@ -1,6 +1,7 @@
 // Copyright (C) 1999-2000 Id Software, Inc.
 //
 #include "g_local.h"
+#include "bg_fnql_ext.h"
 
 #define ITEM_DEG2RAD	0.01745329238474369	// retail's single-precision degrees to radians
 
@@ -8,6 +9,8 @@
 #define RESPAWN_ARMOR_SECONDS		25
 #define RESPAWN_HEALTH_SECONDS		35
 #define RESPAWN_HOLDABLE_SECONDS	60
+#define RESPAWN_QC_HEALTH_SECONDS	15	// QC Health (Church of Quake)
+#define RESPAWN_QC_MAJOR_SECONDS	30	// QC Light and Heavy Armor, Mega Health
 
 /*
 ===============
@@ -352,7 +355,13 @@ static void Add_Ammo( gentity_t *ent, int weapon, int count )
 		if ( g_lightningDischarge.integer && weapon == WP_LIGHTNING ) ps->ammo[weapon] = -1;
 		return;
 	}
-	if ( weapon < 0 || weapon > WP_NUM_WEAPONS || ps->ammo[weapon] == -1 ) {
+	if ( weapon < 0 || weapon > WP_NUM_WEAPONS ) {
+		return;
+	}
+	if ( weapon != WP_NUM_WEAPONS ) {
+		weapon = G_QCAmmoWeapon( ps, weapon );	// a QC family shares its ammo
+	}
+	if ( ps->ammo[weapon] == -1 ) {
 		return;
 	}
 
@@ -366,9 +375,9 @@ static void Add_Ammo( gentity_t *ent, int weapon, int count )
 		}
 	}
 
-	startingLimit = g_gametype.integer == GT_DOMINATION;
+	startingLimit = g_gametype.integer == GT_DOMINATION && !g_domItemPickups.integer;
 	for ( w = WP_MACHINEGUN; w < WP_NUM_WEAPONS; w++ ) {
-		limit = startingLimit ? G_StartingAmmo( w ) : bg_weaponMaxAmmo[w];
+		limit = startingLimit ? G_StartingAmmo( w ) : BG_WeaponMaxAmmo( w );
 		if ( ps->ammo[w] > limit ) {
 			ps->ammo[w] = limit;
 		}
@@ -414,14 +423,17 @@ static int Pickup_Weapon( gentity_t *ent, gentity_t *other ) {
 	}
 
 	client->ps.stats[STAT_WEAPONS] |= ( 1 << weapon );
-	Add_Ammo( other, weapon, ent->count ? ent->count : ent->item->quantity );
+	Add_Ammo( other, weapon, ent->count ? ent->count : BG_QCPickupAmmo( weapon, ent->item->quantity ) );
 
 	if ( !g_weaponRespawn.integer && !ent->s.modelindex2 ) {
-		client->ps.ammo[weapon] = ent->item->quantity;
+		int slot = G_QCAmmoWeapon( &client->ps, weapon );
+		if ( !g_qcMode.integer || !BG_QCUpgradeWeapon( BG_QCAmmoFamily( weapon ) ) )
+			client->ps.ammo[slot] = ent->item->quantity;
 	}
 	if ( weapon == WP_GRAPPLING_HOOK ) {
 		client->ps.ammo[weapon] = -1; // unlimited ammo
 	}
+	BG_QCMergeWeaponFamilies( &client->ps );
 	client->stats.weaponPickups[weapon]++;
 
 	if ( !g_weaponRespawn.integer ) {
@@ -447,12 +459,18 @@ static int Pickup_Health( gentity_t *ent, gentity_t *other ) {
 	const int	tag = ent->item->giTag;
 	int			max;
 
+	// Any health pickup puts out a Death Knight's fire and feeds Galena's Channeling.
+	G_AfterliveExtinguish( other );
+	G_AfterliveChanneling( other, tag == HEALTH_TIER_MEGA );
+
 	max = client->ps.stats[STAT_MAX_HEALTH];
-	if ( tag == HEALTH_TIER_SMALL || tag == HEALTH_TIER_MEGA ) {
+	if ( g_qcMode.integer ) {
+		max = BG_QCHealthCap( &client->ps, tag );
+	} else if ( tag == HEALTH_TIER_SMALL || tag == HEALTH_TIER_MEGA ) {
 		max *= 2;
 	}
 
-	other->health += ent->item->quantity;
+	other->health += ent->s.generic1 == AFTERLIVE_STROYENT_CELL ? 20 : ent->item->quantity;
 	if ( other->health > max ) {
 		other->health = max;
 	}
@@ -466,6 +484,9 @@ static int Pickup_Health( gentity_t *ent, gentity_t *other ) {
 		client->stats.healthPickups++;
 	}
 
+	if ( g_qcMode.integer ) {
+		return tag == HEALTH_TIER_MEGA ? RESPAWN_QC_MAJOR_SECONDS : RESPAWN_QC_HEALTH_SECONDS;
+	}
 	return RESPAWN_HEALTH_SECONDS;
 }
 
@@ -499,7 +520,34 @@ int Pickup_Armor( gentity_t *ent, gentity_t *other ) {
 		break;
 	}
 
-	if ( !armor_tiered.integer ) {
+	if ( g_qcMode.integer ) {
+		// QC stacks (stats[STAT_ARMOR_TIER] is the champion's maximum):
+		// Light Armor one container up to the maximum, Heavy Armor 100 and
+		// a shard 5 up to three containers above it
+		const int	maxArmor = client->ps.stats[STAT_ARMOR_TIER];
+		int			add, cap;
+
+		switch ( ent->item->giTag ) {
+		case ARMOR_TIER_RED:
+			add = 100;
+			cap = maxArmor + QC_OVERSTACK;
+			break;
+		case ARMOR_TIER_SHARD:
+			add = ent->item->quantity;
+			cap = maxArmor + QC_OVERSTACK;
+			break;
+		default:
+			add = QC_CONTAINER;
+			cap = maxArmor;
+			break;
+		}
+		if ( *armor < cap ) {
+			*armor += add;
+			if ( *armor > cap ) {
+				*armor = cap;
+			}
+		}
+	} else if ( !armor_tiered.integer ) {
 		*armor += ent->item->quantity;
 	} else {
 		switch ( ent->item->giTag ) {
@@ -540,9 +588,14 @@ int Pickup_Armor( gentity_t *ent, gentity_t *other ) {
 		G_AnnouncePickup( other, ent, qfalse );
 	}
 
+	if ( client->pers.afterliveClass == AL_CLASS_EISEN ) G_AfterliveSalvage( other, ent->item->giTag );
+
 	// retail mirrors the armor for observers (qagamex86 0x1004e803)
 	other->s.armor = *armor;
 
+	if ( g_qcMode.integer && ent->item->giTag != ARMOR_TIER_SHARD ) {
+		return RESPAWN_QC_MAJOR_SECONDS;
+	}
 	return RESPAWN_ARMOR_SECONDS;
 }
 
@@ -753,6 +806,11 @@ void RespawnItem( gentity_t *ent ) {
 	}
 
 	ent->s.eFlags &= ~EF_NODRAW;
+	if ( ent->flags & FL_ITEM_TIMER ) {
+		// These fields described the countdown while the item was hidden.
+		ent->s.time = ent->s.time2 = 0;
+		ent->flags &= ~FL_ITEM_TIMER;
+	}
 	ent->r.svFlags &= ~SVF_NOCLIENT;
 	ent->r.contents = CONTENTS_TRIGGER;
 	trap_LinkEntity( ent );
@@ -809,6 +867,7 @@ item stays visible with its respawn time, for clients to count down.
 */
 void Touch_Item (gentity_t *ent, gentity_t *other, trace_t *trace) {
 	gclient_t	*client = other->client;
+	int			missingCharges = 0;
 	int			respawn;
 	qboolean	predict;
 
@@ -826,7 +885,13 @@ void Touch_Item (gentity_t *ent, gentity_t *other, trace_t *trace) {
 		return;
 	}
 
-	G_LogPrintf( "Item: %i %s\n", other->s.number, ent->item->classname );
+	if ( ent->item->giType == IT_COOLDOWN ) {
+		missingCharges = G_QCHourglassMissingCharges( other );
+		if ( !missingCharges ) return;
+	}
+
+	G_LogPrintf( "Item: %i %s\n", other->s.number,
+		ent->s.generic1 == AFTERLIVE_STROYENT_CELL ? ent->classname : ent->item->classname );
 
 	predict = client->pers.predictItemPickup;
 
@@ -861,6 +926,10 @@ void Touch_Item (gentity_t *ent, gentity_t *other, trace_t *trace) {
 		client->ps.stats[STAT_KEY_MASK] |= ent->item->giTag;
 		respawn = -1;
 		break;
+	case IT_COOLDOWN:
+		respawn = G_QCPickupHourglass( ent, other, missingCharges );
+		predict = qfalse;
+		break;
 	default:
 		return;
 	}
@@ -874,8 +943,22 @@ void Touch_Item (gentity_t *ent, gentity_t *other, trace_t *trace) {
 		return;
 	}
 
+	if ( g_afterliveClasses.integer && ent->item->giType == IT_AMMO ) {
+		G_AfterliveStockpile( other );
+	}
+
 	// play the normal pickup sound
-	if ( predict ) {
+	if ( ent->s.generic1 == AFTERLIVE_STROYENT_CELL ) {
+		gentity_t *event = G_TempEntity( other->r.currentOrigin, EV_ITEM_PICKUP );
+		event->r.svFlags |= SVF_SINGLECLIENT;
+		event->r.singleClient = other->s.number;
+		event->s.eFlags |= EF_PLAYER_EVENT;
+		event->s.otherEntityNum = other->s.number;
+		event->s.eventParm = ent->s.modelindex;
+		event->s.generic1 = AFTERLIVE_STROYENT_CELL;
+		G_FreeEntity( ent );
+		return;
+	} else if ( predict ) {
 		G_AddPredictableEvent( other, EV_ITEM_PICKUP, ent->s.modelindex );
 	} else {
 		G_AddEvent( other, EV_ITEM_PICKUP, ent->s.modelindex );
@@ -1020,6 +1103,45 @@ gentity_t *LaunchItem( gitem_t *item, vec3_t origin, vec3_t velocity ) {
 	return dropped;
 }
 
+static qboolean CanOwnStroyentCell( const gentity_t *player ) {
+	const afterliveClass_t *cls = G_AfterliveClass( player );
+	return g_afterliveClasses.integer && cls && cls->active == AL_ACTIVE_PEEKER &&
+		player->client->pers.connected == CON_CONNECTED && player->client->sess.sessionTeam != TEAM_SPECTATOR &&
+		player->client->pers.fnqlExtConfirmed &&
+		(G_FnQLExtensions( player->s.number ) & FNQL_EXT_AFTERLIVE);
+}
+
+static qboolean OwnsStroyentCell( const gentity_t *drop, const gentity_t *player ) {
+	return drop->parent == player && CanOwnStroyentCell( player ) &&
+		drop->timestamp == player->client->pers.enterTime;
+}
+
+static void CheckStroyentOwner( gentity_t *drop ) {
+	if ( !OwnsStroyentCell( drop, drop->parent ) ) G_FreeEntity( drop );
+}
+
+static void TouchStroyentCell( gentity_t *drop, gentity_t *player, trace_t *trace ) {
+	if ( OwnsStroyentCell( drop, player ) ) Touch_Item( drop, player, trace );
+}
+
+void G_DropStroyentCell( gentity_t *victim, gentity_t *killer ) {
+	if ( victim == killer || !CanOwnStroyentCell( killer ) || OnSameTeam( victim, killer ) ) return;
+
+	gitem_t *item = BG_FindItem( "25 Health" );
+	if ( !item ) return;
+	RegisterItem( item );
+	gentity_t *drop = LaunchItem( item, victim->r.currentOrigin, (vec3_t){0, 0, 180} );
+	drop->classname = "afterlive_stroyent";
+	drop->s.generic1 = AFTERLIVE_STROYENT_CELL;
+	drop->r.svFlags |= SVF_SINGLECLIENT;
+	drop->r.singleClient = killer->s.number;
+	drop->parent = killer;
+	drop->timestamp = killer->client->pers.enterTime;
+	drop->touch = TouchStroyentCell;
+	drop->frameThink = CheckStroyentOwner;
+	trap_LinkEntity( drop );
+}
+
 /*
 ================
 Drop_Item
@@ -1050,6 +1172,7 @@ gentity_t *Drop_Item( gentity_t *ent, gitem_t *item, float angle ) {
 void G_DropDamagedHealth( gentity_t *victim, gentity_t *attacker, int damage ) {
 	const int amounts[2] = { 25, 5 };
 	const char *names[2] = { "25 Health", "5 Health" };
+	const int groups = g_qcMode.integer ? 1 : ARRAY_LEN( amounts );
 	int group, count, n, axis;
 	float angle, yaw;
 	vec3_t velocity, origin;
@@ -1058,7 +1181,7 @@ void G_DropDamagedHealth( gentity_t *victim, gentity_t *attacker, int damage ) {
 	if ( !g_dropDamagedHealth.integer || !victim || !victim->client || damage <= 0
 		|| ( victim == attacker && ( g_dmflags.integer & DF_NO_SELF_HEALTH_DAMAGE ) ) ) return;
 
-	for ( group = 0; group < 2 && damage > 0; group++ ) {
+	for ( group = 0; group < groups && damage > 0; group++ ) {
 		count = damage / amounts[group];
 		damage %= amounts[group];
 		// Retail consumes the small-ring seed even when the remainder is <5.
@@ -1305,7 +1428,7 @@ void ClearRegisteredItems( void ) {
 	// Retail ClearRegisteredItems 0x1004ffd0 precaches dynamic health drops.
 	if ( g_dropDamagedHealth.integer ) {
 		RegisterItem( BG_FindItem( "25 Health" ) );
-		RegisterItem( BG_FindItem( "5 Health" ) );
+		if ( !g_qcMode.integer ) RegisterItem( BG_FindItem( "5 Health" ) );
 	}
 	// Retail 0x100500ba registers the dynamic objective before CS_ITEMS.
 	if ( G_IsQuadHog() ) RegisterItem( BG_FindItemForPowerup( PW_QUAD ) );
@@ -1419,10 +1542,11 @@ static qboolean G_ItemAllowed( const gitem_t *item ) {
 	if ( g_gametype.integer == GT_ATTACK_DEFEND && !sideFlag ) {
 		return qfalse;
 	}
-	// Arena, race, domination and red rover suppress ordinary map pickups
+	// Arena, race, stock domination and red rover suppress ordinary map pickups
 	// (0x100508ad). Dynamic drops have their own creation path.
 	if ( g_gametype.integer == GT_RACE || g_gametype.integer == GT_CLAN_ARENA
-		|| g_gametype.integer == GT_DOMINATION || g_gametype.integer == GT_RED_ROVER ) {
+		|| ( g_gametype.integer == GT_DOMINATION && !g_domItemPickups.integer )
+		|| g_gametype.integer == GT_RED_ROVER ) {
 		return qfalse;
 	}
 	switch ( item->giType ) {
@@ -1462,6 +1586,10 @@ only spawned items are registered.
 static void G_SpawnItemInternal( gentity_t *ent, gitem_t *item, qboolean force ) {
 	char *gametypes;
 	qboolean registerItem = qtrue;
+	if ( g_qcMode.integer && item->giType == IT_HEALTH && item->giTag == HEALTH_TIER_SMALL ) {
+		item = BG_FindItem( "25 Health" );
+		ent->classname = item->classname;
+	}
 	// Retail 0x10050801: an explicit Race inclusion overrides the normal
 	// pickup suppression, including disable_<item> and the factory switches.
 	if ( !force && g_gametype.integer == GT_RACE && G_SpawnString( "gametype", "", &gametypes )

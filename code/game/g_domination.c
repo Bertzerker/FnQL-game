@@ -68,8 +68,9 @@ static void DomAwards( gentity_t *point, gentity_t **players, int count ) {
 
 static void DomCapture( gentity_t *point ) {
 	gentity_t *players[TEAM_NUM_TEAMS][MAX_CLIENTS];
-	int counts[TEAM_NUM_TEAMS] = { 0 }, i, team, base, delta, old = point->health;
-	qboolean contestedNeutral = qfalse;
+	int counts[TEAM_NUM_TEAMS] = { 0 }, i, team, delta, old = point->health;
+	double fbase, raw = 0.0;
+	qboolean contestedNeutral = qfalse, crossedZero = qfalse;
 	for ( i = 0; i < level.maxclients; ++i ) {
 		gentity_t *player = &g_entities[i];
 		vec3_t distance;
@@ -88,13 +89,26 @@ static void DomCapture( gentity_t *point ) {
 		if ( !found ) point->activator = players[team][0];
 	} else if ( counts[TEAM_RED] && counts[TEAM_BLUE] ) point->activator = NULL;
 	point->s.otherEntityNum2 = team ? counts[team] : 0;
-	base = g_domCapTime.integer > 0 ? level.msec / g_domCapTime.integer : 0;
+	fbase = g_domCapTime.integer > 0 ? (double)level.msec / (double)g_domCapTime.integer : 0.0;
 	if ( g_domNeutralFlag.integer && g_domEnableContention.integer && counts[TEAM_RED] && counts[TEAM_BLUE] ) {
-		delta = old ? DomStep((double)base * (1.0 + g_domTeammateCapScale.value) * (old > 0 ? -1.0 : 1.0)) : 0;
-		contestedNeutral = delta && old == -delta;
+		raw = old ? fbase * (1.0 + (double)g_domTeammateCapScale.value) * (old > 0 ? -1.0 : 1.0) : 0.0;
 	} else {
-		delta = counts[TEAM_RED] ? DomStep(-(double)base * (1.0 + (double)g_domTeammateCapScale.value * (counts[TEAM_RED] - 1))) : 0;
-		if ( counts[TEAM_BLUE] ) delta = DomStep((double)delta + base * (1.0 + (double)g_domTeammateCapScale.value * (counts[TEAM_BLUE] - 1)));
+		if ( counts[TEAM_RED] ) raw -= fbase * (1.0 + (double)g_domTeammateCapScale.value * (counts[TEAM_RED] - 1));
+		if ( counts[TEAM_BLUE] ) raw += fbase * (1.0 + (double)g_domTeammateCapScale.value * (counts[TEAM_BLUE] - 1));
+	}
+	if ( raw == 0.0 ) {
+		delta = 0;
+		point->wait = 0.0f;
+	} else if ( raw != raw || raw >= INT_MAX / 2 || raw <= -INT_MAX / 2 ) {
+		delta = DomStep(raw);
+		point->wait = 0.0f;
+	} else {
+		double total = raw + (double)point->wait;
+		delta = DomStep(total);
+		point->wait = (float)(total - (double)delta);
+	}
+	if ( g_domNeutralFlag.integer && g_domEnableContention.integer && counts[TEAM_RED] && counts[TEAM_BLUE] ) {
+		contestedNeutral = delta && ((old < 0 && old + delta >= 0) || (old > 0 && old + delta <= 0));
 	}
 	point->health = (int)Com_Clamp(-1000, 1000, (float)((double)old + delta));
 	point->s.generic1 = abs(point->health) / 10;
@@ -104,14 +118,24 @@ static void DomCapture( gentity_t *point ) {
 	else point->s.weapon = ((!point->s.modelindex2 && point->s.generic1 > 0 && point->s.generic1 < 100)
 		|| (point->s.generic1 && point->s.generic1 < g_domDistressThreshold.value)) ? 1 : 0;
 	if ( !delta ) return;
-	if ( contestedNeutral || (point->s.modelindex2 && abs(old) < abs(base)) ) {
-		if ( !g_domNeutralFlag.integer ) point->health = point->s.modelindex2 == TEAM_RED ? 1000 : -1000;
+	crossedZero = point->s.modelindex2 && ((old < 0 && delta > 0 && (double)old + delta >= 0.0)
+		|| (old > 0 && delta < 0 && (double)old + delta <= 0.0) || old == 0);
+	if ( contestedNeutral || crossedZero ) {
+		if ( !g_domNeutralFlag.integer && !contestedNeutral ) point->health = point->s.modelindex2 == TEAM_RED ? 1000 : -1000;
 		point->s.modelindex2 = TEAM_FREE;
-		if ( g_domNeutralFlag.integer ) DomEvent(point, qtrue);
+		if ( g_domNeutralFlag.integer || contestedNeutral ) {
+			point->health = 0;
+			point->wait = 0.0f;
+			DomEvent(point, qtrue);
+		}
 	}
 	if ( abs(point->health) == 1000 && !point->s.modelindex2 ) {
 		team = point->health < 0 ? TEAM_RED : TEAM_BLUE;
 		point->s.modelindex2 = team;
+		point->wait = 0.0f;
+		point->s.generic1 = 100;
+		point->s.eventParm = team;
+		point->s.weapon = 0;
 		DomEvent(point, qfalse);
 		DomAwards(point, players[team], counts[team]);
 	}
@@ -172,31 +196,393 @@ static void DomPlace( gentity_t *point ) {
 		start[2] += 128;
 		trap_Trace(&trace, start, mins, maxs, end, ENTITYNUM_NONE, CONTENTS_SOLID);
 	}
-	if ( !trace.startsolid && trace.fraction < 1 ) G_SetOrigin(point, trace.endpos);
+	if ( !trace.startsolid && trace.fraction < 1 ) {
+		G_SetOrigin(point, trace.endpos);
+		trap_LinkEntity(point);
+	}
 	point->nextthink = DomDeadline();
 	point->think = DomScore;
 	point->frameThink = DomCapture;
 }
 
-void SP_team_dom_point( gentity_t *point ) {
-	if ( g_gametype.integer != GT_DOMINATION ) { G_FreeEntity(point); return; }
-	if ( level.domPointCount >= ARRAY_LEN(level.domPoints) ) {
-		G_Printf("Ignoring Domination point beyond the five-point limit\n");
-		G_FreeEntity(point); return;
-	}
-	// Retail spawn 0x1004bb10: radius in groundEntityNum, identifier in
-	// powerups, owner in modelindex2, and signed capture progress privately.
+/*
+Warpath (g_warpath.c): one point without a map entity, moved every frame.
+Same fields as a map point with identifier 0 (A); it scores and captures
+from the start instead of dropping to the floor first.
+*/
+static void DomInitPoint( gentity_t *point, int radius, int identifier, void (*thinkFn)(gentity_t *), int nextThink ) {
 	point->r.svFlags |= SVF_BROADCAST;
 	point->health = 0;
+	point->wait = 0.0f;
+	point->count = radius;
 	point->s.groundEntityNum = point->count;
 	point->s.loopSound = G_SoundIndex("sound/ambient/loop_elec_hum_01_short.wav");
 	point->s.modelindex = G_ModelIndex("models/flag3/d_flag3.md3");
 	point->s.modelindex2 = TEAM_FREE;
-	G_SpawnInt("identifier", "0", &point->s.powerups);
-	point->think = DomPlace;
-	point->nextthink = level.time < INT_MAX ? level.time + 1 : INT_MAX;
-	level.domPoints[level.domPointCount++] = point;
+	point->s.powerups = identifier;
+	point->think = thinkFn;
+	point->nextthink = nextThink;
 	trap_LinkEntity(point);
+}
+
+static gentity_t *DomSpawnPointAt( const vec3_t origin, int radius, int identifier, void (*thinkFn)(gentity_t *), int nextThink ) {
+	gentity_t *point;
+	if ( level.domPointCount >= ARRAY_LEN(level.domPoints) ) return NULL;
+	point = G_Spawn();
+	point->classname = "team_dom_point";
+	G_SetOrigin(point, (float *)origin);
+	DomInitPoint(point, radius, identifier, thinkFn, nextThink);
+	level.domPoints[level.domPointCount++] = point;
+	return point;
+}
+
+gentity_t *G_SpawnMovingDomPoint( const vec3_t origin, int radius ) {
+	gentity_t *point;
+	if ( g_gametype.integer != GT_DOMINATION ) return NULL;
+	point = DomSpawnPointAt(origin, radius, 0, DomScore, DomDeadline());
+	if ( point ) point->frameThink = DomCapture;
+	return point;
+}
+
+void SP_team_dom_point( gentity_t *point ) {
+	int identifier = 0;
+	// Warpath brings its own moving point instead of the map's points
+	if ( g_gametype.integer != GT_DOMINATION || g_warpath.integer ) { G_FreeEntity(point); return; }
+	if ( level.domPointCount >= ARRAY_LEN(level.domPoints) ) {
+		G_Printf("Ignoring Domination point beyond the five-point limit\n");
+		G_FreeEntity(point); return;
+	}
+	G_SpawnInt("identifier", "0", &identifier);
+	// Retail spawn 0x1004bb10: radius in groundEntityNum, identifier in
+	// powerups, owner in modelindex2, and signed capture progress privately.
+	DomInitPoint(point, point->count, identifier, DomPlace, level.time < INT_MAX ? level.time + 1 : INT_MAX);
+	level.domPoints[level.domPointCount++] = point;
+}
+
+static qboolean DomTryFloor( const vec3_t seed, vec3_t out ) {
+	static const vec3_t mins = { -15, -15, -15 }, maxs = { 15, 15, 35 };
+	vec3_t start, end, floorPos, top;
+	trace_t tr, headTr;
+	int contents;
+
+	VectorCopy(seed, start);
+	start[2] += 16.0f;
+	VectorCopy(seed, end);
+	end[2] -= 128.0f;
+	trap_Trace(&tr, start, mins, maxs, end, ENTITYNUM_NONE, CONTENTS_SOLID);
+	if ( tr.startsolid || tr.allsolid || tr.fraction >= 1.0f || tr.plane.normal[2] < 0.7f ) {
+		return qfalse;
+	}
+	VectorCopy(tr.endpos, floorPos);
+	VectorCopy(floorPos, top);
+	top[2] += 40.0f;
+	trap_Trace(&headTr, floorPos, mins, maxs, top, ENTITYNUM_NONE, CONTENTS_SOLID);
+	if ( headTr.startsolid || headTr.allsolid || headTr.fraction < 1.0f ) {
+		return qfalse;
+	}
+	contents = trap_PointContents(floorPos, -1);
+	if ( contents & (CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_NODROP) ) {
+		return qfalse;
+	}
+	VectorCopy(floorPos, out);
+	return qtrue;
+}
+
+static qboolean DomStartsWith( const char *text, const char *prefix ) {
+	while ( *prefix ) {
+		if ( *text++ != *prefix++ ) return qfalse;
+	}
+	return qtrue;
+}
+
+static int DomLoadPointsFile( int maxPoints, int defaultRadius ) {
+	char path[128], buf[2048], *p, *end;
+	fileHandle_t f = 0;
+	int len, added = 0;
+
+	if ( !g_mapname.string[0] ) return 0;
+	Com_sprintf(path, sizeof(path), "maps/%s.dompoints", g_mapname.string);
+	len = trap_FS_FOpenFile(path, &f, FS_READ);
+	if ( len <= 0 || !f ) {
+		if ( f ) trap_FS_FCloseFile(f);
+		return 0;
+	}
+	if ( len >= (int)sizeof(buf) ) len = sizeof(buf) - 1;
+	trap_FS_Read(buf, len, f);
+	buf[len] = '\0';
+	trap_FS_FCloseFile(f);
+
+	p = buf;
+	while ( *p && level.domPointCount < maxPoints && level.domPointCount < ARRAY_LEN(level.domPoints) ) {
+		vec3_t origin;
+		int radius = defaultRadius;
+		double x, y, z, r;
+		while ( *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' ) ++p;
+		if ( !*p ) break;
+		if ( *p == '#' || (p[0] == '/' && p[1] == '/') ) {
+			while ( *p && *p != '\n' ) ++p;
+			continue;
+		}
+		x = strtod(p, &end); if ( end == p ) { while ( *p && *p != '\n' ) ++p; continue; } p = end;
+		y = strtod(p, &end); if ( end == p ) { while ( *p && *p != '\n' ) ++p; continue; } p = end;
+		z = strtod(p, &end); if ( end == p ) { while ( *p && *p != '\n' ) ++p; continue; } p = end;
+		while ( *p == ' ' || *p == '\t' ) ++p;
+		if ( *p && *p != '\r' && *p != '\n' && *p != '#' && !(p[0] == '/' && p[1] == '/') ) {
+			r = strtod(p, &end);
+			if ( end != p && r > 16.0 ) {
+				radius = (int)r;
+				p = end;
+			}
+		}
+		while ( *p && *p != '\n' ) ++p;
+		VectorSet(origin, (float)x, (float)y, (float)z);
+		if ( DomSpawnPointAt(origin, radius, level.domPointCount + 1, DomPlace,
+				level.time < INT_MAX ? level.time + 1 : INT_MAX) ) {
+			added++;
+		}
+	}
+	return added;
+}
+
+static void DomTrimToCount( int target ) {
+	qboolean keep[ARRAY_LEN(level.domPoints)] = { qfalse };
+	gentity_t *kept[ARRAY_LEN(level.domPoints)];
+	int i, j, bestA = 0, bestB = 0, keptCount = 0;
+	float bestD2 = -1.0f;
+
+	if ( level.domPointCount <= target || target <= 0 ) return;
+	for ( i = 0; i < level.domPointCount; ++i ) {
+		for ( j = i + 1; j < level.domPointCount; ++j ) {
+			float d2 = DistanceSquared(level.domPoints[i]->r.currentOrigin, level.domPoints[j]->r.currentOrigin);
+			if ( d2 > bestD2 ) {
+				bestD2 = d2;
+				bestA = i;
+				bestB = j;
+			}
+		}
+	}
+	keep[bestA] = qtrue;
+	keptCount = 1;
+	if ( target >= 2 && bestB != bestA ) {
+		keep[bestB] = qtrue;
+		keptCount = 2;
+	}
+	while ( keptCount < target ) {
+		int pick = -1;
+		float maxMinD2 = -1.0f;
+		for ( i = 0; i < level.domPointCount; ++i ) {
+			float minD2 = 1e30f;
+			if ( keep[i] ) continue;
+			for ( j = 0; j < level.domPointCount; ++j ) {
+				float d2;
+				if ( !keep[j] ) continue;
+				d2 = DistanceSquared(level.domPoints[i]->r.currentOrigin, level.domPoints[j]->r.currentOrigin);
+				if ( d2 < minD2 ) minD2 = d2;
+			}
+			if ( minD2 > maxMinD2 ) {
+				maxMinD2 = minD2;
+				pick = i;
+			}
+		}
+		if ( pick < 0 ) break;
+		keep[pick] = qtrue;
+		keptCount++;
+	}
+	keptCount = 0;
+	for ( i = 0; i < level.domPointCount; ++i ) {
+		if ( keep[i] ) kept[keptCount++] = level.domPoints[i];
+		else G_FreeEntity(level.domPoints[i]);
+	}
+	for ( i = 0; i < keptCount; ++i ) {
+		level.domPoints[i] = kept[i];
+		level.domPoints[i]->s.powerups = i + 1;
+	}
+	level.domPointCount = keptCount;
+}
+
+typedef struct {
+	vec3_t origin;
+	qboolean isItem;
+	qboolean awayFromSpawns;
+} domAnchor_t;
+
+static void DomAutoPlacePoints( int target, int radius ) {
+	domAnchor_t anchors[128];
+	vec3_t spawns[64], chosen[ARRAY_LEN(level.domPoints)];
+	int anchorCount = 0, spawnCount = 0, chosenCount = 0;
+	int i, j, k, nextTick = level.time < INT_MAX ? level.time + 1 : INT_MAX;
+
+	for ( i = MAX_CLIENTS; i < level.num_entities && spawnCount < ARRAY_LEN(spawns); ++i ) {
+		const gentity_t *e = &g_entities[i];
+		if ( !e->inuse || !e->classname ) continue;
+		if ( !Q_stricmp(e->classname, "info_player_deathmatch") || DomStartsWith(e->classname, "team_CTF_") ) {
+			VectorCopy(e->s.origin, spawns[spawnCount++]);
+		}
+	}
+	for ( i = MAX_CLIENTS; i < level.num_entities && anchorCount < ARRAY_LEN(anchors); ++i ) {
+		const gentity_t *e = &g_entities[i];
+		qboolean isItem, isSpawn;
+		vec3_t pos;
+		if ( !e->inuse || !e->classname || (e->flags & FL_DROPPED_ITEM) ) continue;
+		isItem = e->item != NULL || DomStartsWith(e->classname, "item_") || DomStartsWith(e->classname, "weapon_")
+			|| DomStartsWith(e->classname, "ammo_") || DomStartsWith(e->classname, "holdable_");
+		isSpawn = !Q_stricmp(e->classname, "info_player_deathmatch") || DomStartsWith(e->classname, "team_CTF_");
+		if ( !isItem && !isSpawn ) continue;
+		if ( !DomTryFloor(e->s.origin, pos) ) continue;
+		for ( j = 0; j < anchorCount; ++j ) {
+			if ( DistanceSquared(anchors[j].origin, pos) < 96.0f * 96.0f ) {
+				if ( isItem && !anchors[j].isItem ) {
+					VectorCopy(pos, anchors[j].origin);
+					anchors[j].isItem = qtrue;
+				}
+				break;
+			}
+		}
+		if ( j < anchorCount ) continue;
+		VectorCopy(pos, anchors[anchorCount].origin);
+		anchors[anchorCount].isItem = isItem;
+		anchors[anchorCount].awayFromSpawns = qtrue;
+		for ( j = 0; j < spawnCount; ++j ) {
+			if ( DistanceSquared(spawns[j], pos) < 96.0f * 96.0f ) {
+				anchors[anchorCount].awayFromSpawns = qfalse;
+				break;
+			}
+		}
+		anchorCount++;
+	}
+	if ( !anchorCount ) return;
+
+	if ( level.domPointCount == 0 && target == 3 && anchorCount >= 3 ) {
+		int bestA = 0, bestB = 1, bestC = 2;
+		float bestPair = -1.0f, bestMid = -1.0f;
+		vec3_t span;
+		for ( i = 0; i < anchorCount; ++i ) {
+			for ( j = i + 1; j < anchorCount; ++j ) {
+				float score = Distance(anchors[i].origin, anchors[j].origin);
+				if ( anchors[i].isItem ) score += 64.0f;
+				if ( anchors[j].isItem ) score += 64.0f;
+				if ( anchors[i].awayFromSpawns ) score += 48.0f;
+				if ( anchors[j].awayFromSpawns ) score += 48.0f;
+				if ( score > bestPair ) {
+					bestPair = score;
+					bestA = i;
+					bestC = j;
+				}
+			}
+		}
+		for ( i = 0; i < anchorCount; ++i ) {
+			float dA, dC, minD, score;
+			if ( i == bestA || i == bestC ) continue;
+			dA = Distance(anchors[i].origin, anchors[bestA].origin);
+			dC = Distance(anchors[i].origin, anchors[bestC].origin);
+			minD = dA < dC ? dA : dC;
+			score = minD + (anchors[i].isItem ? 64.0f : 0.0f) + (anchors[i].awayFromSpawns ? 48.0f : 0.0f);
+			if ( score > bestMid ) {
+				bestMid = score;
+				bestB = i;
+			}
+		}
+		// Order A -> B -> C consistently along the A->C axis
+		VectorSubtract(anchors[bestC].origin, anchors[bestA].origin, span);
+		if ( DotProduct(anchors[bestA].origin, span) > DotProduct(anchors[bestC].origin, span) ) {
+			int tmp = bestA; bestA = bestC; bestC = tmp;
+		}
+		DomSpawnPointAt(anchors[bestA].origin, radius, 1, DomPlace, nextTick);
+		DomSpawnPointAt(anchors[bestB].origin, radius, 2, DomPlace, nextTick);
+		DomSpawnPointAt(anchors[bestC].origin, radius, 3, DomPlace, nextTick);
+		return;
+	}
+
+	for ( i = 0; i < level.domPointCount; ++i ) {
+		VectorCopy(level.domPoints[i]->r.currentOrigin, chosen[chosenCount++]);
+	}
+	while ( level.domPointCount < target && level.domPointCount < ARRAY_LEN(level.domPoints) ) {
+		int best = -1;
+		float bestScore = -1.0f;
+		for ( i = 0; i < anchorCount; ++i ) {
+			float minD = 1e30f, score;
+			for ( j = 0; j < chosenCount; ++j ) {
+				float d = Distance(anchors[i].origin, chosen[j]);
+				if ( d < minD ) minD = d;
+			}
+			score = ( chosenCount ? minD : 0.0f ) + (anchors[i].isItem ? 48.0f : 0.0f)
+				+ (anchors[i].awayFromSpawns ? 32.0f : 0.0f);
+			for ( k = 0; k < chosenCount; ++k ) {
+				if ( DistanceSquared(anchors[i].origin, chosen[k]) < 16.0f * 16.0f ) score = -1.0f;
+			}
+			if ( score > bestScore ) {
+				bestScore = score;
+				best = i;
+			}
+		}
+		if ( best < 0 || bestScore < 0.0f ) break;
+		VectorCopy(anchors[best].origin, chosen[chosenCount++]);
+		DomSpawnPointAt(anchors[best].origin, radius, level.domPointCount + 1, DomPlace, nextTick);
+	}
+}
+
+void G_DominationEnsurePoints( void ) {
+	int target, radius, i;
+
+	if ( g_gametype.integer != GT_DOMINATION || g_warpath.integer ) return;
+	target = g_domMaxPoints.integer > 0 && g_domMaxPoints.integer <= ARRAY_LEN(level.domPoints)
+		? g_domMaxPoints.integer : ( g_domAutoPoints.integer ? 3 : level.domPointCount );
+	radius = g_domCaptureRadius.integer > 0 ? g_domCaptureRadius.integer : 144;
+
+	if ( target > 0 && level.domPointCount > target ) {
+		DomTrimToCount(target);
+	}
+	if ( g_domAutoPoints.integer && level.domPointCount < target ) {
+		if ( !level.domPointCount ) {
+			DomLoadPointsFile(target, radius);
+		}
+		if ( level.domPointCount < target ) {
+			DomAutoPlacePoints(target, radius);
+		}
+	}
+	for ( i = 0; i < level.domPointCount; ++i ) {
+		gentity_t *point = level.domPoints[i];
+		if ( !point->inuse ) continue;
+		if ( g_domCaptureRadius.integer > 0 ) {
+			point->count = g_domCaptureRadius.integer;
+		} else if ( point->count <= 0 && g_domAutoPoints.integer ) {
+			point->count = 144;
+		}
+		point->s.groundEntityNum = point->count;
+		if ( point->s.powerups <= 0 || point->s.powerups > 5 ) {
+			point->s.powerups = i + 1;
+		}
+		if ( g_domAutoPoints.integer || g_domMaxPoints.integer ) {
+			G_Printf("Domination point %c (%d) at (%.0f %.0f %.0f) r=%d\n",
+				'A' + ( point->s.powerups - 1 ), point->s.powerups,
+				point->r.currentOrigin[0], point->r.currentOrigin[1], point->r.currentOrigin[2],
+				point->count);
+		}
+	}
+}
+
+void G_DominationPlayerDied( gentity_t *self, gentity_t *attacker ) {
+	int team, other, before;
+	gentity_t *event;
+
+	if ( g_gametype.integer != GT_DOMINATION || g_warpath.integer || g_domKillScore.integer <= 0 ) return;
+	if ( !self || !self->client || !attacker || attacker == self || !attacker->client ) return;
+	if ( level.warmupTime || level.intermissiontime || level.intermissionQueued ) return;
+	team = attacker->client->sess.sessionTeam;
+	if ( (team != TEAM_RED && team != TEAM_BLUE) || team == self->client->sess.sessionTeam ) return;
+	other = team == TEAM_RED ? TEAM_BLUE : TEAM_RED;
+	before = level.teamScores[team];
+	level.teamScores[team] += g_domKillScore.integer;
+	if ( level.teamScores[team] == level.teamScores[other] ) {
+		event = G_TempEntity(vec3_origin, EV_GLOBAL_TEAM_SOUND);
+		event->r.svFlags |= SVF_BROADCAST;
+		event->s.eventParm = GTS_TEAMS_ARE_TIED;
+	} else if ( before <= level.teamScores[other] && level.teamScores[team] > level.teamScores[other] ) {
+		event = G_TempEntity(vec3_origin, EV_GLOBAL_TEAM_SOUND);
+		event->r.svFlags |= SVF_BROADCAST;
+		event->s.eventParm = team == TEAM_RED ? GTS_REDTEAM_TOOK_LEAD : GTS_BLUETEAM_TOOK_LEAD;
+	}
+	CalculateRanks();
 }
 
 void G_RunDomination( void ) {

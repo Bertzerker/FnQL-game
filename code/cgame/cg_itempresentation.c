@@ -31,6 +31,17 @@ or (at your option) any later version.
 
 #include "cg_local.h"
 
+/* Optional AfterLive model metadata. Reject partial or out-of-range transforms. */
+void CG_ParsePickupFit( const char *text, float *scale, vec3_t offset ) {
+	float s, x, y, z;
+	char extra;
+	if ( sscanf( text, "%f %f %f %f %c", &s, &x, &y, &z, &extra ) == 4 &&
+		s > 0 && s <= 8 && fabs(x) <= 128 && fabs(y) <= 128 && fabs(z) <= 128 ) {
+		*scale = s;
+		VectorSet( offset, x, y, z );
+	}
+}
+
 #define ITEM_BOB_CYCLE		1024
 #define ITEM_BOB_HEIGHT		6.0f
 #define ITEM_BOB_BASE		4.0f

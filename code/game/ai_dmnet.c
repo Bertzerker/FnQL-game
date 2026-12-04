@@ -185,6 +185,18 @@ int BotNearbyGoal(bot_state_t *bs, int tfl, bot_goal_t *ltg, float range) {
 			//make the range really small
 			range = 50;
 		}
+	} else if (gametype == GT_DOMINATION && !G_WarpathActive()) {
+		int team = BotTeam(bs);
+		int i;
+		for (i = 0; i < level.domPointCount; ++i) {
+			const gentity_t *pt = level.domPoints[i];
+			float rad = pt && pt->count > 0 ? (float)pt->count : 128.0f;
+			if (pt && pt->inuse && (pt->s.modelindex2 != team || pt->s.weapon != 0)
+				&& DistanceSquared(bs->origin, pt->r.currentOrigin) <= Square(rad + 32.0f)) {
+				range = 48;
+				break;
+			}
+		}
 	}
 	//
 	ret = trap_BotChooseNBGItem(bs->gs, bs->origin, bs->inventory, tfl, ltg, range);
@@ -390,6 +402,110 @@ we could also create a seperate AI node for every long term goal type
 however this saves us a lot of code
 ==================
 */
+static int BotDominationArea( const vec3_t origin ) {
+	static const float offsets[5][3] = {
+		{ 0, 0, 24 }, { 24, 0, 24 }, { -24, 0, 24 }, { 0, 24, 24 }, { 0, -24, 24 }
+	};
+	int area = BotPointAreaNum( (float *)origin );
+	int i;
+	if ( area && trap_AAS_AreaReachability( area ) ) return area;
+	for ( i = 0; i < ARRAY_LEN( offsets ); ++i ) {
+		vec3_t probe;
+		VectorAdd( origin, offsets[i], probe );
+		area = BotPointAreaNum( probe );
+		if ( area && trap_AAS_AreaReachability( area ) ) return area;
+	}
+	return 0;
+}
+
+static int BotDominationLongTermGoal( bot_state_t *bs, int tfl, bot_goal_t *goal ) {
+	extern bot_state_t *botstates[MAX_CLIENTS];
+	int team = BotTeam( bs );
+	int bestIdx = -1, bestArea = 0, i, c;
+	float bestScore = -1e9f;
+	qboolean capturingOnBest = qfalse;
+	const gentity_t *bestPt = NULL;
+
+	if ( (team != TEAM_RED && team != TEAM_BLUE) || level.domPointCount <= 0 ) {
+		return BotGetItemLongTermGoal( bs, tfl, goal );
+	}
+	for ( i = 0; i < level.domPointCount; ++i ) {
+		const gentity_t *pt = level.domPoints[i];
+		int area, teammatesHere = 0, tt;
+		float rad, dist2, score;
+		if ( !pt || !pt->inuse ) continue;
+		area = BotDominationArea( pt->r.currentOrigin );
+		if ( !area ) continue;
+		rad = pt->count > 0 ? (float)pt->count : 128.0f;
+		dist2 = DistanceSquared( bs->origin, pt->r.currentOrigin );
+
+		for ( c = 0; c < level.maxclients; ++c ) {
+			const gentity_t *mate = &g_entities[c];
+			if ( c == bs->client || !mate->inuse || !mate->client || mate->health <= 0 ) continue;
+			if ( mate->client->sess.sessionTeam != team ) continue;
+			if ( DistanceSquared( mate->r.currentOrigin, pt->r.currentOrigin ) <= Square( rad + 48.0f )
+				|| ( botstates[c] && botstates[c]->inuse && botstates[c]->ltgtype == LTG_DEFENDKEYAREA
+					&& botstates[c]->teamgoal.entitynum == pt->s.number ) ) {
+				teammatesHere++;
+			}
+		}
+
+		if ( pt->s.modelindex2 == TEAM_FREE ) {
+			score = 220.0f;
+		} else if ( pt->s.modelindex2 != team ) {
+			score = 190.0f;
+		} else if ( pt->s.weapon != 0 ) {
+			score = 240.0f;
+		} else {
+			score = 45.0f;
+		}
+		if ( pt->s.modelindex2 != team && pt->s.eventParm == team ) {
+			score += pt->s.generic1 * 1.2f;
+		}
+		if ( pt->s.modelindex2 != team && dist2 <= Square( rad + 40.0f ) ) {
+			score += 95.0f;
+		}
+		score -= teammatesHere * 95.0f;
+		if ( !teammatesHere && ( bs->client % level.domPointCount ) == i ) {
+			score += 22.0f;
+		}
+		tt = trap_AAS_AreaTravelTimeToGoalArea( bs->areanum, bs->origin, area, tfl );
+		score -= tt > 0 ? tt * 0.12f : sqrtf( dist2 ) * 0.04f;
+		if ( score > bestScore ) {
+			bestScore = score;
+			bestIdx = i;
+			bestArea = area;
+			bestPt = pt;
+		}
+	}
+	if ( bestIdx < 0 || !bestPt ) {
+		return BotGetItemLongTermGoal( bs, tfl, goal );
+	}
+	capturingOnBest = (bestPt->s.modelindex2 != team || bestPt->s.weapon != 0)
+		&& DistanceSquared( bs->origin, bestPt->r.currentOrigin ) <= Square( (bestPt->count > 0 ? bestPt->count : 128.0f) + 40.0f );
+	if ( !capturingOnBest && BotFeelingBad( bs ) > 55 ) {
+		return BotGetItemLongTermGoal( bs, tfl, goal );
+	}
+
+	memset( goal, 0, sizeof( *goal ) );
+	goal->entitynum = bestPt->s.number;
+	goal->areanum = bestArea;
+	VectorCopy( bestPt->r.currentOrigin, goal->origin );
+	VectorSet( goal->mins, -24, -24, -16 );
+	VectorSet( goal->maxs, 24, 24, 32 );
+	bs->teamgoal = *goal;
+	bs->ltgtype = LTG_DEFENDKEYAREA;
+	bs->decisionmaker = bs->client;
+	bs->ordered = qfalse;
+	bs->teamgoal_time = FloatTime() + 10.0f;
+
+	// Hold inside unowned/contested zone until capture completes
+	if ( capturingOnBest && DistanceSquared( bs->origin, bestPt->r.currentOrigin ) <= Square( 52.0f ) ) {
+		trap_BotResetAvoidReach( bs->ms );
+	}
+	return qtrue;
+}
+
 int BotGetLongTermGoal(bot_state_t *bs, int tfl, int retreat, bot_goal_t *goal) {
 	vec3_t target, dir, dir2;
 	char netname[MAX_NETNAME];
@@ -402,6 +518,9 @@ int BotGetLongTermGoal(bot_state_t *bs, int tfl, int retreat, bot_goal_t *goal) 
 	// the itemless round modes hunt instead (retail 0x10008dc9)
 	if (gametype == GT_CLAN_ARENA || gametype == GT_RED_ROVER) {
 		return BotGetHuntLongTermGoal(bs, goal);
+	}
+	if (gametype == GT_DOMINATION && !G_WarpathActive() && !retreat) {
+		return BotDominationLongTermGoal(bs, tfl, goal);
 	}
 
 	if (bs->ltgtype == LTG_TEAMHELP && !retreat) {
@@ -2211,6 +2330,13 @@ int AINode_Battle_Fight(bot_state_t *bs) {
 	}
 	//choose the best weapon to fight with
 	BotChooseWeapon(bs);
+	// A stationary proximity trap can be shot from here; closing on it triggers it.
+	if (G_IsSettledTotem(&g_entities[bs->enemy]) && bs->weaponnum != WP_GAUNTLET &&
+		!BotInLavaOrSlime(bs)) {
+		BotAimAtEnemy(bs);
+		BotCheckAttack(bs);
+		return qtrue;
+	}
 	//do attack movements
 	moveresult = BotAttackMove(bs, bs->tfl);
 	//if the movement failed

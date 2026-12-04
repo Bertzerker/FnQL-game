@@ -251,6 +251,10 @@ static qboolean QDECL G_NativeCanClientSeeClient( int viewerClientNum, int targe
 	if ( G_NativeIsSpectator( viewerClientNum ) ) {
 		return qtrue;
 	}
+	// AfterLive: Visor's Recon reveals the enemies in range (g_afterlive_recon.c)
+	if ( G_AfterliveReconReveals( viewerClientNum, targetClientNum ) ) {
+		return qtrue;
+	}
 	return g_gametype.integer == GT_RED_ROVER && g_rrInfected.integer
 		&& !G_NativeClientNumsOnSameTeam( viewerClientNum, targetClientNum );
 }

@@ -517,6 +517,10 @@ int Q_log2(int val);
 
 float Q_acos(float c);
 
+unsigned int Q_PaletteSliderColor(float value);
+void Q_ParsePlayerPalette(const char *text, int hues[3]);
+void Q_PlayerPaletteRGBA(int hue, int scale, byte rgba[4]);
+
 int		Q_rand( int *seed );
 float	Q_random( int *seed );
 float	Q_crandom( int *seed );

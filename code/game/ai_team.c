@@ -2094,6 +2094,9 @@ void BotTeamAI(bot_state_t *bs) {
 		BotFlagSelfAssign(bs);
 		return;
 	}
+	if ( gametype == GT_DOMINATION ) {
+		return;
+	}
 	// make sure we've got a valid team leader
 	if (!BotValidTeamLeader(bs)) {
 		//

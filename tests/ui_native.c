@@ -413,6 +413,25 @@ int main(void) {
     /* Retail order: dropweapon follows +left on the left arrow. */
     assert(!strcmp(keyBindings[K_LEFTARROW], "dropweapon") && !*keyBindings[0]);
     {
+        itemDef_t ability = {0};
+        ability.type = ITEM_TYPE_BIND;
+        ability.cvar = "+afterliveability";
+        ability.window.rect.w = ability.window.rect.h = 100;
+        uiInfo.uiDC.cursorx = uiInfo.uiDC.cursory = 5;
+        SetBinding('q', "weapon 5");
+        Controls_GetConfig();
+        Item_Bind_HandleKey(&ability, K_ENTER, qtrue);
+        Item_Bind_HandleKey(&ability, K_ESCAPE, qtrue);
+        assert(!Display_KeyBindPending() && !strcmp(keyBindings['q'], "weapon 5"));
+        Item_Bind_HandleKey(&ability, K_ENTER, qtrue);
+        Item_Bind_HandleKey(&ability, 'v', qtrue);
+        assert(!strcmp(keyBindings['v'], "+afterliveability") && !strcmp(keyBindings['q'], "weapon 5"));
+        Controls_GetConfig();
+        Item_Bind_HandleKey(&ability, K_ENTER, qtrue);
+        Item_Bind_HandleKey(&ability, K_BACKSPACE, qtrue);
+        assert(!*keyBindings['v'] && !strcmp(keyBindings['q'], "weapon 5"));
+    }
+    {
         itemDef_t bind = {0};
         memset(keyBindings, 0, sizeof(keyBindings));
         SetBinding('x', "weapon 14"); SetBinding('y', "weapon 14"); SetBinding('u', "unrelated");
@@ -454,6 +473,16 @@ int main(void) {
     before = commands; uiInfo.demoList[0] = "demo;quit"; UI_QLScript("RunDemo"); assert(commands == before);
     {
         char color[128];
+        int hues[3];
+        byte rgba[4];
+        Q_ParsePlayerPalette("1 32 64", hues);
+        assert(hues[0] == 1 && hues[1] == 32 && hues[2] == 64);
+        Q_PlayerPaletteRGBA(hues[1], 1, rgba);
+        assert(rgba[0] == 0 && rgba[1] == 128 && rgba[2] == 0 && rgba[3] == 255);
+        Q_PlayerPaletteRGBA(hues[2], 2, rgba);
+        assert(rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 255 && rgba[3] == 255);
+        Q_ParsePlayerPalette("1 101 64", hues);
+        assert(hues[0] == 96 && hues[1] == 96 && hues[2] == 96);
         UI_QLSetCvar("ui_teamHeadColor", "1"); Get("cg_teamHeadColor", color, sizeof(color));
         assert(!strcmp(color, "0x800000ff"));
         UI_QLSetCvar("ui_teamHeadColor", "0"); Get("cg_teamHeadColor", color, sizeof(color));

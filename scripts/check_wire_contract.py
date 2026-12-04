@@ -71,6 +71,7 @@ def probe_source(enums: dict) -> str:
         "static void str( const char *s ) { printf( \"\\t%s\", s ? s : \"(null)\" ); }",
         "int main( void ) {",
         "\tint i, m;",
+        "\tint retailItems = bg_numItems;",
         '\tprintf( "numItems %d\\n", bg_numItems );',
         "\tfor ( i = 0; i <= bg_numItems; i++ ) {",
         "\t\tconst gitem_t *it = &bg_itemlist[i];",
@@ -81,6 +82,19 @@ def probe_source(enums: dict) -> str:
         '\t\tprintf( "\\t%d\\t%d\\t%d\\t%d\\t%d\\t%d\\n", it->quantity, (int)it->giType, it->giTag,'
         " it->timer, it->retail[0], it->retail[1] );",
         "\t}",
+        r'''
+    printf("retailEnd %d\n", !bg_itemlist[retailItems].classname &&
+        !BG_FindItem("Hourglass") && !BG_FindItem("Special Health"));
+    BG_SetQCMode(1);
+    printf("qcTail %d\n", bg_numItems == retailItems + 2 &&
+        BG_FindItem("Hourglass") == &bg_itemlist[retailItems] &&
+        BG_FindItem("Special Health") == &bg_itemlist[retailItems + 1] &&
+        !bg_itemlist[bg_numItems].classname);
+    BG_SetQCMode(0);
+    printf("retailRestored %d\n", bg_numItems == retailItems &&
+        !bg_itemlist[retailItems].classname &&
+        !BG_FindItem("Hourglass") && !BG_FindItem("Special Health"));
+''',
         '\tfor ( i = 0; i < (int)ARRAY_LEN( modNames ); i++ ) printf( "mod %d\\t%s\\n", i, modNames[i] );',
         '\tfor ( i = 0; i < (int)ARRAY_LEN( eventNames ); i++ ) printf( "event %d\\t%s\\n", i, eventNames[i] );',
         '\tprintf( "string GAME_VERSION\\t%s\\n", GAME_VERSION );',
@@ -134,6 +148,9 @@ def main() -> int:
     num_items = int(next(l for l in out if l.startswith("numItems")).split()[1])
     if num_items != len(tables["items"]):
         failures.append(f"bg_numItems {num_items} != retail {len(tables['items'])}")
+    for check in ("retailEnd", "qcTail", "retailRestored"):
+        if f"{check} 1" not in out:
+            failures.append(f"item table profile switch failed: {check}")
     for item in tables["items"]:
         expected = [item["classname"], item["pickupSound"], *item["models"], item["icon"], item["pickupName"]]
         expected = ["(null)" if value is None else value for value in expected]
@@ -324,7 +341,14 @@ def main() -> int:
         "g_blueteam", "g_enableBreath", "cg_noProjectileTrail", "cg_oldRail", "cg_oldRocket",
         "cg_oldPlasma", "cg_enemyModel", "cg_enemyColors", "cg_teamModel", "cg_teamColors",
         "cg_fovAdjust",
+        # AfterLive ability HUD (cg_afterlive.c)
+        "cg_abilityHud", "cg_abilityX", "cg_abilityY", "cg_abilityScale", "cg_abilityAlign",
+        "cg_abilityAlpha",
+        "cg_qcEnemyBright", "cg_qcTeamBright", "cg_testLocalCloak",
     }
+    cgame_locals.update(f"cg_{champion}Ragdoll" for champion in (
+        "ranger", "visor", "strogg", "sorlag", "slash", "scalebearer", "nyx", "keel",
+        "galena", "doomslayer", "deathknight", "clutch", "bj", "athena", "anarki", "eisen"))
     wire_mask = flag_values["CVAR_USERINFO"] | flag_values["CVAR_SERVERINFO"] | flag_values["CVAR_SYSTEMINFO"]
     for row in cgame_rows[len(retail_cgame):]:
         if row["name"] not in cgame_locals:
@@ -397,8 +421,9 @@ def main() -> int:
             if ours != expected:
                 failures.append(f"ui binding row {index}: ours {ours} != retail {expected}")
                 break
-    binding_extensions = ["+strafe", "+mlook", "+button4", "messagemode3", "messagemode4"]
-    if [command for command, _ in bindings[len(retail_bindings):]] != binding_extensions:
+    binding_extensions = [(command, -1) for command in
+                          ("+strafe", "+mlook", "+button4", "messagemode3", "messagemode4", "+afterliveability")]
+    if bindings[len(retail_bindings):] != binding_extensions:
         failures.append(f"ui binding extensions {bindings[len(retail_bindings):]} != {binding_extensions}")
 
     # curated string lists (e.g. the spawn filter gametype tokens)

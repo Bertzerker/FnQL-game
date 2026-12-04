@@ -21,14 +21,15 @@ gentity_t g_entities[MAX_GENTITIES];
 vec3_t vec3_origin;
 vmCvar_t g_gametype, g_dropCmds, g_runes, g_instaGib, g_droppedPowerupsDecay;
 vmCvar_t g_throwFlagVelocity, g_throwFlagForwardMult, g_flagBounce;
-vmCvar_t g_flagPhysics, g_tackleFlag;
+vmCvar_t g_flagPhysics, g_tackleFlag, g_qcMode, g_domItemPickups;
 static gclient_t client;
 static gentity_t drops[16];
-static gitem_t items[4] = {
+static gitem_t items[] = {
 	{ NULL, NULL, { NULL }, NULL, NULL, 10, IT_WEAPON, WP_ROCKET_LAUNCHER },
 	{ NULL, NULL, { NULL }, NULL, NULL, 30, IT_POWERUP, PW_QUAD },
 	{ NULL, NULL, { NULL }, NULL, NULL, 0, IT_TEAM, PW_BLUEFLAG },
-	{ NULL, NULL, { NULL }, NULL, NULL, 0, IT_PERSISTANT_POWERUP, PP_SCOUT }
+	{ NULL, NULL, { NULL }, NULL, NULL, 0, IT_PERSISTANT_POWERUP, PP_SCOUT },
+	{ NULL, NULL, { NULL }, NULL, NULL, 40, IT_WEAPON, WP_MACHINEGUN }
 };
 static int dropCount, traces, event, eventParm;
 static qboolean blocked;
@@ -91,6 +92,7 @@ gentity_t *LaunchItem( gitem_t *item, vec3_t origin, vec3_t velocity ) {
 }
 
 gitem_t *BG_FindItemForWeapon( weapon_t weapon ) {
+	if ( weapon == WP_MACHINEGUN ) return &items[4];
 	CHECK( weapon == WP_ROCKET_LAUNCHER );
 	return &items[0];
 }
@@ -121,6 +123,7 @@ static void Reset( void ) {
 	level.time = 2500;
 	g_gametype.integer = GT_TEAM;
 	g_dropCmds.integer = 7;
+	g_qcMode.integer = 0;
 	g_runes.integer = 0;
 	g_instaGib.integer = 0;
 	g_droppedPowerupsDecay.integer = 1;
@@ -159,6 +162,22 @@ int main( void ) {
 	}
 	Reset(); g_instaGib.integer = 1; Drop( DROP_WEAPON );
 	CHECK( strstr(message, "InstaGib") && !traces );
+
+	Reset();
+	g_entities[0].s.weapon = client.ps.weapon = WP_MACHINEGUN;
+	client.ps.stats[STAT_WEAPONS] = (1 << WP_MACHINEGUN) | (1 << WP_GAUNTLET);
+	client.ps.ammo[WP_MACHINEGUN] = 20;
+	Drop( DROP_WEAPON );
+	CHECK( !dropCount && !event && client.ps.weapon == WP_MACHINEGUN );
+	g_qcMode.integer = 1;
+	g_gametype.integer = GT_FFA;
+	Drop( DROP_WEAPON );
+	CHECK( !dropCount && !event && client.ps.ammo[WP_MACHINEGUN] == 20 );
+	g_gametype.integer = GT_TEAM;
+	Drop( DROP_WEAPON );
+	CHECK( dropCount == 1 && drops[0].item->giTag == WP_MACHINEGUN && drops[0].count == 20 );
+	CHECK( client.ps.stats[STAT_WEAPONS] == (1 << WP_GAUNTLET) && client.ps.weapon == WP_GAUNTLET );
+	CHECK( event == EV_DROP_WEAPON && eventParm == WP_MACHINEGUN );
 
 	// A blocked drop leaves ownership, ammo and events untouched. With room,
 	// transfer at most the normal pickup quantity, even with surplus ammo.

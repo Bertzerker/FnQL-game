@@ -988,8 +988,63 @@ if desired.
 returns qfalse in case of invalid userinfo
 ============
 */
-static int G_MaxHealthForUserinfo( const char *userinfo ) {
+static const afterliveClass_t afterliveClasses[AL_CLASS_COUNT] = {
+	{ NULL, 0, 0, 0, 0, NULL, AL_PASSIVE_NONE, AL_ACTIVE_NONE },
+	{ "ranger", 100, 50, 320, AL_MOVE_VQ3, "VQ3", AL_PASSIVE_SELF_DAMAGE, AL_ACTIVE_ORB },
+	{ "visor", 100, 40, 320, AL_MOVE_VQ3, "VQ3 + Grasshopper", AL_PASSIVE_GRASSHOPPER, AL_ACTIVE_RECON },
+	{ "sorlag", 125, 75, 300, PMF_AIR_CONTROL, "PQL air control + Bunny Hop",
+		AL_PASSIVE_ACID_IMMUNE, AL_ACTIVE_ACID },
+	{ "keel", 125, 60, 310, AL_MOVE_VQ3, "VQ3", AL_PASSIVE_STOCKPILE, AL_ACTIVE_GRENADES },
+	{ "mynx", 100, 25, 330, AL_MOVE_VQ3 | PMF_AFTERLIVE_WALLJUMP, "VQ3 + Wall Jump",
+		AL_PASSIVE_NONE, AL_ACTIVE_GHOST },
+	{ "slash", 100, 30, 325, AL_MOVE_VQ3 | AL_MOVE_SLIDE, "VQ3 + Crouch Slide", AL_PASSIVE_NONE, AL_ACTIVE_TRAIL },
+	{ "tankjr", 125, 100, 300, AL_MOVE_VQ3, "Scalebearer + Heavyweight", AL_PASSIVE_NONE, AL_ACTIVE_RUSH },
+	{ "qc_death_knight", 125, 50, 320, AL_MOVE_VQ3, "VQ3 + Forged Skin", AL_PASSIVE_FORGED_SKIN, AL_ACTIVE_FLAME },
+	{ "anarki", 100, 0, 320, PMF_AIR_CONTROL, "Hoverboard air control", AL_PASSIVE_HOVERBOARD, AL_ACTIVE_INJECTION },
+	{ "qc_athena", 100, 25, 320, PMF_AFTERLIVE_RAMPJUMP, "Ramp Jump", AL_PASSIVE_RAMP_JUMP, AL_ACTIVE_HOOK },
+	{ "qc_galena", 125, 50, 320, AL_MOVE_VQ3, "VQ3 + Channeling", AL_PASSIVE_CHANNELING, AL_ACTIVE_TOTEM },
+	{ "doom", 125, 50, 320, AL_MOVE_VQ3 | PMF_DOUBLE_JUMP, "VQ3 + Double Jump", AL_PASSIVE_DOUBLE_JUMP, AL_ACTIVE_BERSERK },
+	{ "qc_bj", 100, 50, 320, AL_MOVE_VQ3, "VQ3 + Regeneration", AL_PASSIVE_NONE, AL_ACTIVE_DUAL },
+	{ "qc_eisen", 100, 50, 320, AL_MOVE_VQ3, "VQ3 + Salvage", AL_PASSIVE_NONE, AL_ACTIVE_TURRET },
+	{ "qc_clutch", 125, 100, 300, AL_MOVE_VQ3, "VQ3 + Dodge", AL_PASSIVE_NONE, AL_ACTIVE_BARRIER },
+	{ "qc_strogg", 100, 50, 320, AL_MOVE_VQ3, "VQ3", AL_PASSIVE_NONE, AL_ACTIVE_PEEKER }
+};
+
+static afterliveClassId_t G_ClassForModel( const char *model ) {
+	const size_t length = strcspn( model, "/" );
+	int i;
+
+	for ( i = 1; i < AL_CLASS_COUNT; ++i ) {
+		const char *name = afterliveClasses[i].model;
+		if ( strlen( name ) == length && !Q_stricmpn( name, model, (int)length ) ) {
+			return (afterliveClassId_t)i;
+		}
+	}
+	// the qc_* model names of the Quake Champions modes
+	return G_QCClassForModel( model );
+}
+
+const afterliveClass_t *G_AfterliveClass( const gentity_t *ent ) {
+	int id;
+	if ( !ent || !ent->client ) return NULL;
+	id = ent->client->pers.afterliveClass;
+	return id > AL_CLASS_STOCK && id < AL_CLASS_COUNT ? &afterliveClasses[id] : NULL;
+}
+
+void G_AfterliveClassInfo( gentity_t *ent ) {
+	const afterliveClass_t *cls = G_AfterliveClass( ent );
+	if ( !cls ) {
+		trap_SendServerCommand( ent - g_entities, "print \"AfterLive: standard class. Select ranger, visor, sorlag, keel, mynx, slash, tankjr, qc_death_knight, anarki, qc_athena, qc_galena, doom, qc_bj, qc_eisen qc_clutch or qc_strogg and respawn.\n\"" );
+		return;
+	}
+	trap_SendServerCommand( ent - g_entities, va(
+		"print \"AfterLive %s | spawn %i HP / %i armor | base speed %i | %s\n\"",
+		cls->model, cls->health, cls->armor, cls->speed, cls->movementName ) );
+}
+
+static int G_MaxHealthForUserinfo( const char *userinfo, const afterliveClass_t *cls ) {
 	int health, handicap = atoi( Info_ValueForKey( userinfo, "handicap" ) );
+	if ( cls ) return cls->health;
 	if ( handicap < 1 || handicap > HEALTH_SOFT_LIMIT ) handicap = HEALTH_SOFT_LIMIT;
 	// Retail 0x1003a878: handicap is a percentage of factory starting health.
 	health = (int)( (double)handicap / 100.0 * g_startingHealth.integer );
@@ -1098,7 +1153,7 @@ qboolean ClientUserinfoChanged( int clientNum ) {
 	// set max health
 	// Guard does not change this limit in QL. Confirmed by the rune G3
 	// userinfo probe: retail keeps STAT_MAX_HEALTH and the hc key at 100.
-	client->pers.maxHealth = G_MaxHealthForUserinfo( userinfo );
+	client->pers.maxHealth = G_MaxHealthForUserinfo( userinfo, G_AfterliveClass( ent ) ) + G_AfterliveHealthBonus( ent );
 	client->ps.stats[STAT_MAX_HEALTH] = client->pers.maxHealth;
 
 #ifdef MISSIONPACK
@@ -1125,6 +1180,7 @@ qboolean ClientUserinfoChanged( int clientNum ) {
 	// set model
 	Q_strncpyz( model, Info_ValueForKey( userinfo, "model" ), sizeof( model ) );
 	Q_strncpyz( headModel, Info_ValueForKey( userinfo, "headmodel" ), sizeof( headModel ) );
+	G_QCDisplayModel( client, model, sizeof( model ), headModel, sizeof( headModel ) );
 
 	// team task (0 = none, 1 = offence, 2 = defence)
 	teamTask = atoi(Info_ValueForKey(userinfo, "teamtask"));
@@ -1524,7 +1580,7 @@ held from g_bestStartingWeapons, a list of short names or numbers.
 */
 static void G_SelectSpawnWeapon( gentity_t *ent ) {
 	gclient_t	*client = ent->client;
-	const char	*list;
+	char		*list;
 	char		*token;
 	int			w, i;
 
@@ -1591,6 +1647,7 @@ static qboolean G_SpawnUsesTargets( void ) {
 static void G_GiveSpawnLoadout( gentity_t *ent ) {
 	gclient_t	*client = ent->client;
 	int			w, health, armor;
+	const afterliveClass_t *cls = G_AfterliveClass( ent );
 
 	// the base weapons are always precached, after CS_ITEMS went out
 	RegisterItem( BG_FindItemForWeapon( WP_GAUNTLET ) );
@@ -1651,7 +1708,7 @@ static void G_GiveSpawnLoadout( gentity_t *ent ) {
 
 	if ( client->ps.pm_type != PM_SPECTATOR ) {
 		// health will count down towards max_health
-		health = g_startingHealth.integer + g_startingHealthBonus.integer;
+		health = cls ? cls->health + G_AfterliveHealthBonus( ent ) : g_startingHealth.integer + g_startingHealthBonus.integer;
 		if ( health <= 0 ) {
 			health = client->ps.stats[STAT_MAX_HEALTH];
 		} else if ( health > 999 ) {
@@ -1660,9 +1717,11 @@ static void G_GiveSpawnLoadout( gentity_t *ent ) {
 		ent->health = ent->s.health = client->ps.stats[STAT_HEALTH] = health;
 	}
 
-	armor = client->ps.pm_type == PM_SPECTATOR ? 0 : g_startingArmor.integer;
+	armor = cls ? cls->armor : g_startingArmor.integer;
+	if ( client->ps.pm_type == PM_SPECTATOR ) armor = 0;
 	ent->s.armor = client->ps.stats[STAT_ARMOR] = armor;
-	if ( armor_tiered.integer && armor ) {
+	G_QCApplyStacks( ent );
+	if ( armor_tiered.integer && armor && !g_qcMode.integer ) {
 		client->ps.stats[STAT_ARMOR_TIER] = armor >= 150 ? 2 : ( armor >= 100 ? 1 : 0 );
 	}
 
@@ -1680,9 +1739,10 @@ static void G_GiveSpawnLoadout( gentity_t *ent ) {
 				continue;
 			}
 			client->ps.stats[STAT_WEAPONS] |= 1 << w;
-			client->ps.ammo[w] = g_infiniteAmmo.integer ? -1 : bg_weaponMaxAmmo[w];
+			client->ps.ammo[w] = g_infiniteAmmo.integer ? -1 : BG_WeaponMaxAmmo( w );
 		}
 	}
+	BG_QCMergeWeaponFamilies( &client->ps );
 }
 
 
@@ -1765,9 +1825,19 @@ void ClientSpawn(gentity_t *ent) {
 	char	userinfo[MAX_INFO_STRING];
 	qboolean isSpectator;
 	qboolean attackFreeze;
+	const afterliveClass_t *cls;
 
 	index = ent - g_entities;
 	client = ent->client;
+	G_EndPeeker( ent );
+	G_EndAfterliveGhost( ent );
+	G_ResetAfterliveFlame( ent );
+	G_ResetAfterliveInject( ent );
+	G_ResetAfterliveDual( ent );
+	G_ResetClutch( ent );
+	G_ResetAfterliveHook( ent );
+	G_ResetAfterliveBerserk( ent );
+	G_WarpathPlayerSpawned( ent );
 	attackFreeze = g_gametype.integer == GT_ATTACK_DEFEND && client->ps.pm_type == PM_FREEZE;
 
 	// Retail 1003bc30 retains the old link through KillBox. A Red Rover
@@ -1872,8 +1942,15 @@ void ClientSpawn(gentity_t *ent) {
 	client->airOutTime = level.time + 12000;
 
 	trap_GetUserinfo( index, userinfo, sizeof(userinfo) );
+	client->pers.afterliveClass = AL_CLASS_STOCK;
+	if ( g_afterliveClasses.integer && !isSpectator ) {
+		client->pers.afterliveClass = G_ClassForModel( Info_ValueForKey( userinfo, "model" ) );
+	}
+	if ( g_qcMode.integer && !isSpectator ) {
+		G_QCSpawnChampion( ent, userinfo );
+	}
 	// set max health
-	if ( !(g_gametype.integer == GT_RED_ROVER && g_rrInfected.integer && client->sess.sessionTeam == TEAM_RED) ) client->pers.maxHealth = G_MaxHealthForUserinfo( userinfo );
+	if ( !(g_gametype.integer == GT_RED_ROVER && g_rrInfected.integer && client->sess.sessionTeam == TEAM_RED) ) client->pers.maxHealth = G_MaxHealthForUserinfo( userinfo, G_AfterliveClass( ent ) ) + G_AfterliveHealthBonus( ent );
 	client->ps.stats[STAT_MAX_HEALTH] = client->pers.maxHealth;
 	client->ps.eFlags = flags;
 
@@ -1938,6 +2015,18 @@ void ClientSpawn(gentity_t *ent) {
 	}
 	if ( pmove_AirControl.integer ) {
 		client->ps.pm_flags |= PMF_AIR_CONTROL;
+	}
+
+	cls = G_AfterliveClass( ent );
+	if ( cls ) {
+		client->ps.pm_flags &= ~(PMF_AIR_CONTROL | PMF_DOUBLE_JUMP | PMF_CROUCH_SLIDE
+			| PMF_AFTERLIVE_MOVE_BITS);
+		client->ps.pm_flags |= cls->movementFlags;
+		if ( cls->passive == AL_PASSIVE_GRASSHOPPER ) {
+			client->ps.pm_flags |= PMF_AFTERLIVE_GRASSHOPPER;
+		}
+		G_LogPrintf( "AfterLiveClass: %i %s %i %i %i\n", index, cls->model,
+			client->ps.stats[STAT_HEALTH], client->ps.stats[STAT_ARMOR], cls->speed );
 	}
 
 	// the respawned flag will be cleared after the attack and jump keys come up
@@ -2056,6 +2145,9 @@ void ClientDisconnect( int clientNum ) {
 	if (!ent->client || ent->client->pers.connected == CON_DISCONNECTED) {
 		return;
 	}
+
+	G_EndPeeker( ent );
+	G_WarpathClientLeft( ent );
 
 	// a player leaving the match reports its statistics first (retail
 	// qagamex86 0x1003c812; the builder skips spectators)

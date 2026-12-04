@@ -328,6 +328,11 @@ qboolean UI_ConsoleCommand( int realTime ) {
 		UI_ShowPostGame(qtrue);
 	}
 
+    if (!Q_stricmp(cmd, "afterlive_applyCharacter")) {
+        UI_ApplyCharacter();
+        return qtrue;
+    }
+
     if (!Q_stricmp(cmd, "ui_menuaction")) {
         menuDef_t *menu;
         itemDef_t *item;

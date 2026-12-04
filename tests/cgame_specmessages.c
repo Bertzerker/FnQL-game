@@ -13,6 +13,8 @@ or (at your option) any later version.
  * and the join hints. */
 #include "../code/cgame/cg_local.h"
 #include "../code/ui/ui_shared.h"
+
+void CG_DrawSpecMessages(const rectDef_t *rect);
 #include <stdio.h>
 #include <stdlib.h>
 

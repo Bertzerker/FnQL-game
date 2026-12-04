@@ -25,6 +25,67 @@
 
 #define	ITEM_RADIUS			15		// item sizes are needed for client side pickup detection
 
+// AfterLive uses the existing missile fields for its acid effects.
+#define AFTERLIVE_ACID_MISSILE_MARKER 0xA7
+#define AFTERLIVE_ORB_MARKER 0xA8
+#define AFTERLIVE_TRAIL_MARKER 0xA9
+#define AFTERLIVE_FLAME_MARKER 0xAA
+#define AFTERLIVE_FIRE_MARKER 0xAB
+#define AFTERLIVE_FLAME_BLAST_MARKER 0xAC
+#define AFTERLIVE_FIRE_RADIUS 52.0f
+#define AFTERLIVE_FIRE_TIME 3000
+#define AFTERLIVE_FLAME_COUNT 3
+#define AFTERLIVE_INJECT_MARKER 0xAD
+#define AFTERLIVE_HOOK_MARKER 0xAE
+#define AFTERLIVE_HOOK_CAPACITY 3
+#define AFTERLIVE_TOTEM_MARKER 0xAF
+#define AFTERLIVE_TOTEM_BLAST_MARKER 0xB0
+#define AFTERLIVE_TOTEM_HEAL_MARKER 0xB1
+#define AFTERLIVE_TOTEM_BREAK_MARKER 0xB2
+#define AFTERLIVE_TOTEM_RADIUS 120.0f
+#define PEEKER_FLIGHT_MSEC 20000
+#define AFTERLIVE_PILOTED_PEEKER 0xB5
+#define AFTERLIVE_STROYENT_CELL 0xB9
+#define AFTERLIVE_DRILL_BEAM 0xB6
+#define AFTERLIVE_DRILL_TICK 100
+#define AFTERLIVE_DASH_CAPACITY 4
+#define AFTERLIVE_TURRET_SHOT 0xB4
+#define AFTERLIVE_TURRET_MODEL 0xB7
+#define AFTERLIVE_TURRET_HALF_WIDTH 15
+#define AFTERLIVE_TURRET_HEIGHT 34
+#define AFTERLIVE_RUNE_MARKER 0xB8		// Warpath's Demon Rune (s.time2 1: dropped)
+// eisen_turret.iqm frames: idle scan followed by a full turn of the head.
+#define AFTERLIVE_TURRET_SCAN_FRAMES 32
+#define AFTERLIVE_TURRET_AIM_FRAMES 128
+#define AFTERLIVE_BERSERK_HIT_MARKER 0xB3
+#define AFTERLIVE_ACID_POOL_RADIUS 38.0f
+#define AFTERLIVE_ACID_POOL_LIFT 4.0f
+#define AFTERLIVE_SIGHT_MAX_CONTACTS 30
+typedef enum {
+	AL_CLASS_STOCK,
+	AL_CLASS_RANGER,
+	AL_CLASS_VISOR,
+	AL_CLASS_SORLAG,
+	AL_CLASS_KEEL,
+	AL_CLASS_NYX,
+	AL_CLASS_SLASH,
+	AL_CLASS_SCALEBEARER,
+	AL_CLASS_DEATHKNIGHT,
+	AL_CLASS_ANARKI,
+	AL_CLASS_ATHENA,
+	AL_CLASS_GALENA,
+	AL_CLASS_SLAYER,
+	AL_CLASS_BJ,
+	AL_CLASS_EISEN,
+	AL_CLASS_CLUTCH,
+	AL_CLASS_STROGG,
+	AL_CLASS_COUNT
+} afterliveClassId_t;
+
+#define AFTERLIVE_GRENADE_CAPACITY 3
+#define AFTERLIVE_SIGHT_INTERVAL 100
+#define AFTERLIVE_SIGHT_LEASE 250
+
 #define	LIGHTNING_RANGE		768
 
 #define	SCORE_NOT_PRESENT	-9999	// for the CS_SCORES[12] when only one player is present
@@ -221,6 +282,14 @@ typedef enum {
 #define PMF_REQUIRE_JUMP_RELEASE	262144
 #define PMF_INFECTED		524288	// red rover infection: no weapon pickups (retail 0x100645fc)
 #define PMF_CROUCH_SLIDE	1048576
+// FnQL protocol 91 transmits a 24-bit pm_flags. Set only in AfterLive mode.
+#define PMF_AFTERLIVE_VQ3	(1 << 21)
+#define PMF_AFTERLIVE_GRASSHOPPER (1 << 22)
+#define PMF_AFTERLIVE_JUMP_VARIANT (1 << 23)
+// The movement profile selects the special jump that uses the variant bit.
+#define PMF_AFTERLIVE_WALLJUMP (PMF_AFTERLIVE_VQ3 | PMF_AFTERLIVE_JUMP_VARIANT)
+#define PMF_AFTERLIVE_RAMPJUMP (PMF_AFTERLIVE_GRASSHOPPER | PMF_AFTERLIVE_JUMP_VARIANT)
+#define PMF_AFTERLIVE_MOVE_BITS (PMF_AFTERLIVE_VQ3 | PMF_AFTERLIVE_GRASSHOPPER | PMF_AFTERLIVE_JUMP_VARIANT)
 
 #define	PMF_ALL_TIMES	(PMF_TIME_WATERJUMP|PMF_TIME_LAND|PMF_TIME_KNOCKBACK)
 
@@ -291,6 +360,7 @@ typedef struct {
 	int			framecount;
 
 	// results (out)
+	qboolean    afterliveRushing; // retain charge contacts across movement substeps
 	int			numtouch;
 	int			touchents[MAXTOUCH];
 
@@ -313,11 +383,26 @@ typedef struct {
 	// retail pmove_t +0xe8, set by the game: quarters the hook pull and keeps
 	// the ground plane (what the game sets it for is not yet identified)
 	qboolean	grappleSlow;
+	int afterliveDualUntil;
 } pmove_t;
 
 // if a full pmove isn't done on the client, you can just update the angles
 void PM_UpdateViewAngles( playerState_t *ps, const usercmd_t *cmd );
 void Pmove (pmove_t *pmove);
+
+#define AFTERLIVE_RUSH_COOLDOWN 30000
+#define AFTERLIVE_RUSH_DURATION 2500
+static ID_INLINE void BG_AfterliveRushMove( pmove_t *move, int readyTime ) {
+	int elapsed = move->cmd.serverTime - (readyTime - AFTERLIVE_RUSH_COOLDOWN);
+	move->afterliveRushing = readyTime && elapsed >= 0 && elapsed < AFTERLIVE_RUSH_DURATION &&
+		move->ps->pm_type == PM_NORMAL;
+	if ( !move->afterliveRushing ) return;
+	move->cmd.forwardmove = 127;
+	move->cmd.rightmove = 0;
+	move->cmd.upmove = 0;
+	move->cmd.buttons &= ~(BUTTON_ATTACK | BUTTON_WALKING);
+	move->ps->speed = 450 + (int)Com_Clamp( 0, 250, elapsed * 0.25f );
+}
 
 //===================================================================================
 
@@ -479,7 +564,8 @@ typedef enum {
 	HEALTH_TIER_MEGA,
 	HEALTH_TIER_LARGE,
 	HEALTH_TIER_MEDIUM,
-	HEALTH_TIER_SMALL
+	HEALTH_TIER_SMALL,
+	HEALTH_TIER_SPECIAL
 } healthTier_t;
 
 // IT_KEY giTags; bits of stats[STAT_KEY_MASK].
@@ -710,7 +796,9 @@ typedef enum {
 							// EFX: rotate + bob
 	IT_PERSISTANT_POWERUP,
 	IT_TEAM,
-	IT_KEY					// Quake Live keys; giTag is a keyMask_t bit
+	IT_KEY,					// Quake Live keys; giTag is a keyMask_t bit
+	IT_COOLDOWN				// Quake Champions hourglass: quantity is the share of the
+							// ability cooldown it takes off, in percent (QC modes)
 } itemType_t;
 
 // Retail rows carry eight model slots; slot 4 holds the alternate (flag3)
@@ -744,6 +832,63 @@ extern	gitem_t	bg_itemlist[];
 // weapon holds (also its warmup ammo) and what an ammo pack adds to it
 extern	const int	bg_weaponMaxAmmo[WP_NUM_WEAPONS];
 extern	const int	bg_weaponPackAmmo[WP_NUM_WEAPONS];
+
+/*
+Quake Champions modes (factories qcffa, qctdm, qcduel set g_qcMode 1).
+The QC arsenal reuses the Quake Live weapon slots:
+
+  WP_GAUNTLET          Gauntlet            WP_ROCKET_LAUNCHER  Rocket Launcher
+  WP_MACHINEGUN        Machinegun (start)  WP_LIGHTNING        Lightning Gun
+  WP_HEAVY_MACHINEGUN  Heavy Machinegun    WP_RAILGUN          Railgun
+  WP_BFG               Shotgun (start)     WP_NAILGUN          Nailgun (start)
+  WP_SHOTGUN           Super Shotgun       WP_PLASMAGUN        Super Nailgun
+  WP_GRENADE_LAUNCHER  Tri-bolt
+
+An upgrade replaces its starting weapon and takes over its ammo.  The game
+sets bg_qcMode from g_qcMode, the cgame from the server info.
+*/
+extern	int			bg_qcMode;
+void BG_SetQCMode( int enabled );
+int		BG_WeaponMaxAmmo( int weapon );
+void	BG_QCShotgunOffset( int pellet, float *across, float *along );
+void	BG_QCShotgunAxes( const vec3_t aim, vec3_t side, vec3_t lift );
+void BG_QCMergeWeaponFamilies( playerState_t *ps );
+int		BG_QCAmmoFamily( int weapon );
+int		BG_QCStarterWeapon( int family );
+int		BG_QCUpgradeWeapon( int family );
+int		BG_QCPickupAmmo( int weapon, int quantity );
+int		BG_QCAmmoWeapon( const playerState_t *ps, int weapon );
+
+#define QC_SHOTGUN_PELLETS		16		// rings of 1, 3, 5 and 7
+#define QC_SHOTGUN_SPREAD		950		// outer ring, in Quake spread units
+#define QC_SHOTGUN_NEAR_SPREAD	10.0f	// ring offset at the muzzle
+#define QC_SHOTGUN_RANGE		2000.0f	// the pellets' max range
+#define QC_HITSCAN_RANGE		6000.0f	// Machinegun, Heavy Machinegun, Railgun
+#define QC_MG_SPREAD			164		// 0.02 (Quake spread units: 0.02 * 8192)
+#define QC_HMG_SPREAD			82		// 0.01
+#define QC_HMG_ZOOM_DAMAGE		15
+#define QC_HMG_ZOOM_REFIRE		150		// milliseconds before haste/ability modifiers
+// QC usercmd.weaponPrimary: leave the loadout slot in the low bits.
+#define QC_CMD_HMG_ZOOM			0x80
+#define QC_NAIL_RADIUS			5.5f	// projectile sizes (half the box)
+#define QC_PLASMA_RADIUS		5.0f	// Super Nailgun
+#define QC_ROCKET_RADIUS		4.0f
+#define QC_BOLT_MARKER			0xC0	// s.generic1 of a Tri-bolt bolt
+#define QC_BOLT_COUNT			3
+// Three exits in the 30 Hz reference recording, four frames apart.
+// 125 ms between the three bolts (QC wiki, Steam weapon guide)
+static inline int BG_TriboltDelay( int lane ) { return lane * 125; }
+#define QC_BOLT_FUSE			600
+#define QC_NAIL_SPLASH_DAMAGE	6
+#define QC_NAIL_SPLASH_RADIUS	20
+
+// QC stacks: armor and health come in containers of 25.  In QC modes
+// stats[STAT_ARMOR_TIER] holds the champion's maximum armor (75, 100 or 125
+// by weight); Heavy Armor, Mega Health and shards may go three containers
+// above the maximum.
+#define QC_CONTAINER			25
+#define QC_OVERSTACK			( 3 * QC_CONTAINER )
+int BG_QCHealthCap( const playerState_t *ps, int healthTier );
 extern	int		bg_numItems;
 
 gitem_t	*BG_FindItem( const char *pickupName );

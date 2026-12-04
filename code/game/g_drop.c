@@ -34,7 +34,7 @@ static qboolean G_ManualDropAllowed( gentity_t *ent, dropKind_t kind ) {
 		reason = "available in non-team gametypes";
 	} else if ( ( kind == DROP_RUNE && mode == GT_RACE )
 		|| ( ( kind == DROP_POWERUP || kind == DROP_WEAPON )
-			&& ( mode == GT_CLAN_ARENA || mode == GT_DOMINATION || mode == GT_ATTACK_DEFEND || mode == GT_RED_ROVER ) ) ) {
+			&& ( mode == GT_CLAN_ARENA || ( mode == GT_DOMINATION && !g_domItemPickups.integer ) || mode == GT_ATTACK_DEFEND || mode == GT_RED_ROVER ) ) ) {
 		reason = va( "available in %s", G_GametypeName( mode ) );
 	} else if ( level.timeoutStartTime ) {
 		reason = "available during a pause or timeout";
@@ -160,7 +160,8 @@ void G_DropItemCommand( gentity_t *ent, dropKind_t kind ) {
 	}
 	if ( kind == DROP_WEAPON ) {
 		weapon = ent->s.weapon;
-		if ( weapon <= WP_MACHINEGUN || weapon >= WP_NUM_WEAPONS
+		if ( weapon <= WP_GAUNTLET || weapon >= WP_NUM_WEAPONS
+			|| ( weapon == WP_MACHINEGUN && !g_qcMode.integer )
 			|| ps->ammo[weapon] <= 0 || !( ps->stats[STAT_WEAPONS] & ( 1 << weapon ) ) ) {
 			return;
 		}

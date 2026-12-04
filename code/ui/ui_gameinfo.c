@@ -240,12 +240,41 @@ void UI_LoadBots( void ) {
 UI_GetBotInfoByNumber
 ===============
 */
+/*
+The bot lists show the bots of the server's mode: in the QC modes
+(g_qcMode in the serverinfo) only the champion bots ("champion 1"), otherwise
+only the others.  Without a server (main menu) it is the Quake Live list.
+*/
+static qboolean UI_BotShown( int raw, qboolean qc ) {
+	const qboolean champion = atoi( Info_ValueForKey( ui_botInfos[raw], "champion" ) ) != 0;
+	return qc ? champion : !champion;
+}
+
+static qboolean UI_QCMode( void ) {
+	char info[MAX_INFO_STRING];
+	info[0] = 0;
+	trap_GetConfigString( CS_SERVERINFO, info, sizeof( info ) );
+	return atoi( Info_ValueForKey( info, "g_qcMode" ) ) != 0;
+}
+
+static int UI_BotRaw( int num ) {
+	const qboolean qc = UI_QCMode();
+	int raw;
+	for ( raw = 0; raw < ui_numBots; raw++ ) {
+		if ( UI_BotShown( raw, qc ) && num-- == 0 ) {
+			return raw;
+		}
+	}
+	return -1;
+}
+
 char *UI_GetBotInfoByNumber( int num ) {
-	if( num < 0 || num >= ui_numBots ) {
+	const int raw = num < 0 ? -1 : UI_BotRaw( num );
+	if( raw < 0 ) {
 		trap_Print( va( S_COLOR_RED "Invalid bot number: %i\n", num ) );
 		return NULL;
 	}
-	return ui_botInfos[num];
+	return ui_botInfos[raw];
 }
 
 
@@ -269,7 +298,12 @@ char *UI_GetBotInfoByName( const char *name ) {
 }
 
 int UI_GetNumBots() {
-	return ui_numBots;
+	const qboolean qc = UI_QCMode();
+	int raw, count = 0;
+	for ( raw = 0; raw < ui_numBots; raw++ ) {
+		if ( UI_BotShown( raw, qc ) ) count++;
+	}
+	return count;
 }
 
 

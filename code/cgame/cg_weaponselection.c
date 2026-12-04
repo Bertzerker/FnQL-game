@@ -65,6 +65,23 @@ static void CycleWeapon(int direction) {
 void CG_NextWeapon_f(void) { CycleWeapon(1); }
 void CG_PrevWeapon_f(void) { CycleWeapon(-1); }
 
+/* The QC modes number the weapon keys by champion slot: 1 Gauntlet,
+ * 2 (Heavy) Machinegun, 3 (Super) Shotgun, 4 (Super) Nailgun, 5 Tri-bolt,
+ * 6 Rocket Launcher, 7 Lightning Gun, 8 Railgun (bg_public.h). */
+static int QCSlotWeapon(int number) {
+    static const int slots[9][2] = {
+        { WP_NONE, WP_NONE }, { WP_GAUNTLET, WP_NONE },
+        { WP_HEAVY_MACHINEGUN, WP_MACHINEGUN }, { WP_SHOTGUN, WP_BFG },
+        { WP_PLASMAGUN, WP_NAILGUN }, { WP_GRENADE_LAUNCHER, WP_NONE },
+        { WP_ROCKET_LAUNCHER, WP_NONE }, { WP_LIGHTNING, WP_NONE },
+        { WP_RAILGUN, WP_NONE }
+    };
+    if (!cgs.qcMode || number < 1 || number > 8) return number;
+    if (slots[number][1] != WP_NONE && !OwnedWeapon(slots[number][0]))
+        return slots[number][1];
+    return slots[number][0];
+}
+
 void CG_Weapon_f(void) {
     const char *argument;
     int weapon;
@@ -81,7 +98,7 @@ void CG_Weapon_f(void) {
             weapon = weapon != cg_weaponPrimary.integer ? cg_weaponPrimary.integer : WP_NONE;
         }
     } else {
-        weapon = WeaponNumber(argument);
+        weapon = QCSlotWeapon(WeaponNumber(argument));
     }
     if (!ValidWeapon(weapon)) return;
     /* 10053d18 precedes ownership/ammo rejection. */
@@ -151,6 +168,12 @@ void CG_UpdateWeaponSelection(void) {
     /* 1004e660/10001df0: queued primary accepts the first named token,
      * unlike preferredStartingWeapons it does not accept numeric IDs. */
     cg.weaponPrimary = WeaponToken(COM_ParseExt(&cursor, qtrue));
+    if (cgs.qcMode && cg.snap) {
+        const int starter[] = {WP_MACHINEGUN, WP_BFG, WP_NAILGUN};
+        for (int i = 0; i < 3; ++i)
+            if (cg.weaponSelect == starter[i] && !OwnedWeapon(starter[i]))
+                cg.weaponSelect = QCSlotWeapon(i + 2);
+    }
     if (cg.weaponSelect != cg.weaponSelectObserved) {
         if (ValidWeapon(cg.weaponSelect)) {
             const char *commands = configs[cg.weaponSelect]->string;

@@ -1665,6 +1665,235 @@ static void UI_DrawGLInfo(rectDef_t *rect, float scale, vec4_t color, int textSt
 
 // FIXME: table drive
 //
+/* Private owner draw for the AfterLive character picker. */
+#define AL_CHARACTER_PREVIEW 8001
+
+typedef struct {
+	const char *menu, *item;
+	float yaw, pitch;
+} previewOrbit_t;
+
+static previewOrbit_t characterOrbit = { "afterlive_characters", "character_preview", 218, 8 };
+static previewOrbit_t *dragOrbit;
+static int dragX, dragY;
+
+static struct {
+	playerInfo_t player;
+	char model[MAX_QPATH], head[MAX_QPATH];
+	qboolean loaded;
+} characterPreview;
+
+static const char *const paletteSliders[] = { "ui_alHeadHue", "ui_alUpperHue", "ui_alLowerHue" };
+static struct {
+	int saved[3], current[3];
+	qboolean hasSavedColors, dirty;
+} characterPalette;
+
+/* The server's class slots include names such as tankjr. Each menu card
+ * identifies the actual QC asset, including for older player profiles. */
+static qboolean UI_ChampionPath(const char *value, char *path, int size) {
+	char slot[MAX_QPATH];
+	const char *skin = strchr(value, '/');
+	menuDef_t *menu = Menus_FindByName("afterlive_characters");
+	itemDef_t *card;
+	Q_strncpyz(slot, value, sizeof(slot));
+	if (skin) slot[skin - value] = 0;
+	card = menu ? Menu_FindItemByName(menu, va("pick_%s", slot)) : NULL;
+	if (card && card->cvar) {
+		Com_sprintf(path, size, "%s%s", card->cvar, skin ? skin : "");
+		return qtrue;
+	}
+	if (!Q_stricmpn(slot, "qc_", 3) && strspn(slot, "abcdefghijklmnopqrstuvwxyz0123456789_") == strlen(slot)) {
+		Q_strncpyz(path, value, size);
+		return qtrue;
+	}
+	return qfalse;
+}
+
+static const char *UI_OutfitSkin(const char *path) {
+	const char *slash = strchr(path, '/');
+	return slash && slash[1] ? slash + 1 : "default";
+}
+
+static qboolean UI_SelectableSkin(const char *skin) {
+	return !strcmp(skin, "default") || !strcmp(skin, "color") ||
+		!strcmp(skin, "sport") || !strcmp(skin, "fullbright");
+}
+
+/* A class can be saved under its legacy gameplay slot or its QC asset name. */
+static itemDef_t *UI_CharacterCard(menuDef_t *menu, const char *model) {
+	char base[MAX_QPATH], *slash;
+	int i;
+	Q_strncpyz(base, model, sizeof(base));
+	slash = strchr(base, '/');
+	if (slash) *slash = 0;
+	for (i = 0; menu && i < menu->itemCount; i++) {
+		itemDef_t *card = menu->items[i];
+		if (card->window.name && !Q_stricmpn(card->window.name, "pick_", 5) && card->cvar &&
+			(!Q_stricmp(base, card->window.name + 5) || !Q_stricmp(base, card->cvar))) return card;
+	}
+	return NULL;
+}
+
+typedef struct {
+	itemDef_t *card;
+	char model[MAX_QPATH], head[MAX_QPATH];
+	qboolean pending;
+} characterChoice_t;
+
+static void UI_ResolveCharacterChoice(menuDef_t *menu, characterChoice_t *choice) {
+	char pick[MAX_QPATH], skin[MAX_QPATH];
+	itemDef_t *active;
+	const char *slot;
+	trap_Cvar_VariableStringBuffer("model", choice->model, sizeof(choice->model));
+	trap_Cvar_VariableStringBuffer("headmodel", choice->head, sizeof(choice->head));
+	if (!choice->head[0]) Q_strncpyz(choice->head, choice->model, sizeof(choice->head));
+	active = UI_CharacterCard(menu, choice->model);
+	trap_Cvar_VariableStringBuffer("ui_alCharacterPick", pick, sizeof(pick));
+	choice->card = pick[0] ? UI_CharacterCard(menu, pick) : active;
+	choice->pending = qfalse;
+	if (!choice->card) return;
+	slot = choice->card->window.name + 5;
+	trap_Cvar_VariableStringBuffer("ui_alSkinPick", skin, sizeof(skin));
+	if (!UI_SelectableSkin(skin)) {
+		if (choice->card == active) return;
+		trap_Cvar_VariableStringBuffer(va("al_skin_%s", slot), skin, sizeof(skin));
+		if (!UI_SelectableSkin(skin)) Q_strncpyz(skin, "default", sizeof(skin));
+	}
+	choice->pending = choice->card != active || strcmp(UI_OutfitSkin(choice->model), skin) ||
+		strcmp(UI_OutfitSkin(choice->head), skin) || UI_CharacterCard(menu, choice->head) != active;
+	if (choice->pending) {
+		Com_sprintf(choice->model, sizeof(choice->model), "%s/%s", slot, skin);
+		Q_strncpyz(choice->head, choice->model, sizeof(choice->head));
+	}
+}
+
+static void UI_RegisterCharacterChoice(const characterChoice_t *choice) {
+	playerInfo_t *pi = &characterPreview.player;
+	char bodyAsset[MAX_QPATH], headAsset[MAX_QPATH], *slash;
+	const char *skin = UI_OutfitSkin(choice->model);
+	qboolean champion, mixed;
+	if (!strcmp(choice->model, characterPreview.model) && !strcmp(choice->head, characterPreview.head)) return;
+	Q_strncpyz(characterPreview.model, choice->model, sizeof(characterPreview.model));
+	Q_strncpyz(characterPreview.head, choice->head, sizeof(characterPreview.head));
+	champion = UI_ChampionPath(choice->model, bodyAsset, sizeof(bodyAsset));
+	memset(pi, 0, sizeof(*pi));
+	if (champion && !UI_ChampionPath(choice->head, headAsset, sizeof(headAsset)))
+		Q_strncpyz(headAsset, bodyAsset, sizeof(headAsset));
+	characterPreview.loaded = champion && (UI_RegisterChampionRig(pi, bodyAsset, headAsset) ||
+		UI_RegisterPreviewModel(pi, bodyAsset, headAsset, "", qtrue));
+	if (characterPreview.loaded) {
+		pi->pendingWeapon = -1;
+		pi->tintColors = qtrue;
+		memset(pi->partColors, 255, sizeof(pi->partColors));
+	}
+	mixed = choice->card && (UI_CharacterCard(Menus_FindByName("afterlive_characters"), choice->head) != choice->card ||
+		strcmp(UI_OutfitSkin(choice->head), skin));
+	if (champion && (slash = strchr(bodyAsset, '/')) != NULL) *slash = 0;
+	trap_Cvar_Set("ui_alCharacterModel", champion ? bodyAsset : "");
+	trap_Cvar_Set("ui_alSkinSelected", !choice->card ? "unavailable" :
+		(mixed ? "mixed" : skin));
+}
+
+static void UI_UpdateCharacterPreview(const characterChoice_t *choice) {
+	char owner[MAX_QPATH], stored[64];
+	const char *skin = UI_OutfitSkin(choice->model);
+	qboolean editable;
+	int part;
+
+	UI_RegisterCharacterChoice(choice);
+	characterPalette.dirty = qfalse;
+	if (characterPreview.loaded && choice->card) {
+		trap_Cvar_VariableStringBuffer("ui_alPaletteOwner", owner, sizeof(owner));
+		if (strcmp(owner, choice->card->cvar)) {
+			trap_Cvar_VariableStringBuffer(va("al_palette_%s", choice->card->cvar), stored, sizeof(stored));
+			characterPalette.hasSavedColors = stored[0] != 0;
+			Q_ParsePlayerPalette(stored, characterPalette.saved);
+			for (part = 0; part < 3; ++part)
+				trap_Cvar_Set(paletteSliders[part], va("%d", characterPalette.saved[part]));
+			trap_Cvar_Set("ui_alPaletteOwner", choice->card->cvar);
+		}
+		editable = UI_SelectableSkin(skin) && strcmp(skin, "default") &&
+			!strcmp(UI_Cvar_VariableString("ui_alSkinSelected"), skin);
+		for (part = 0; part < 3; ++part) {
+			int hue = (int)(Com_Clamp(1, 100, trap_Cvar_VariableValue(paletteSliders[part])) + .5f);
+			characterPalette.current[part] = hue;
+			if (hue != characterPalette.saved[part]) characterPalette.dirty = qtrue;
+		}
+		for (part = 0; part < 3; ++part) {
+			byte *rgba = characterPreview.player.partColors[2 - part];
+			if (editable && (characterPalette.dirty || characterPalette.hasSavedColors))
+				Q_PlayerPaletteRGBA(characterPalette.current[part], 1, rgba);
+			else
+				memset(rgba, 255, 4);
+		}
+	}
+	trap_Cvar_Set("ui_alCharacterChanged", characterPreview.loaded &&
+		(choice->pending || characterPalette.dirty) ? "pending" : "none");
+}
+
+static void UI_SavePalette(const char *model) {
+	char name[MAX_QPATH];
+	const int *hue = characterPalette.current;
+	Com_sprintf(name, sizeof(name), "al_palette_%s", model);
+	trap_Cvar_Register(NULL, name, "", CVAR_ARCHIVE);
+	trap_Cvar_Set(name, va("%d %d %d", hue[0], hue[1], hue[2]));
+}
+
+static void UI_RememberOutfit(const itemDef_t *card, const char *skin) {
+	char preference[MAX_QPATH];
+	Com_sprintf(preference, sizeof(preference), "al_skin_%s", card->window.name + 5);
+	trap_Cvar_Register(NULL, preference, "", CVAR_ARCHIVE);
+	trap_Cvar_Set(preference, skin);
+}
+
+void UI_ApplyCharacter(void) {
+	menuDef_t *menu = Menu_GetFocused();
+	characterChoice_t choice;
+	char previousModel[MAX_QPATH], previousHead[MAX_QPATH];
+	itemDef_t *previousCard;
+	if (!menu || Q_stricmp(menu->window.name, "afterlive_characters") ||
+		!trap_Cvar_VariableValue("ui_afterliveActive")) return;
+	UI_ResolveCharacterChoice(menu, &choice);
+	UI_UpdateCharacterPreview(&choice);
+	if (!choice.card || (!choice.pending && !characterPalette.dirty) || !characterPreview.loaded) return;
+	/* Keep an already equipped outfit when migrating an existing profile. */
+	trap_Cvar_VariableStringBuffer("model", previousModel, sizeof(previousModel));
+	trap_Cvar_VariableStringBuffer("headmodel", previousHead, sizeof(previousHead));
+	previousCard = UI_CharacterCard(menu, previousModel);
+	if (previousCard && previousCard != choice.card && UI_SelectableSkin(UI_OutfitSkin(previousModel)) &&
+		(!previousHead[0] || (UI_CharacterCard(menu, previousHead) == previousCard &&
+		!Q_stricmp(UI_OutfitSkin(previousHead), UI_OutfitSkin(previousModel))))) {
+		UI_RememberOutfit(previousCard, UI_OutfitSkin(previousModel));
+	}
+	if (characterPalette.dirty) {
+		const char *slot = choice.card->window.name + 5;
+		UI_SavePalette(choice.card->cvar);
+		/* The same player asset can be equipped under its legacy class slot. */
+		if (strcmp(slot, choice.card->cvar)) UI_SavePalette(slot);
+	}
+	UI_RememberOutfit(choice.card, UI_OutfitSkin(choice.model));
+	trap_Cvar_Set("model", choice.model);
+	trap_Cvar_Set("headmodel", choice.head);
+	UI_QLScript("closeingame");
+}
+
+static void UI_DrawCharacterPreview(rectDef_t rect) {
+	characterChoice_t choice;
+	vec3_t angles = {characterOrbit.pitch, characterOrbit.yaw, 0};
+	UI_ResolveCharacterChoice(Menus_FindByName("afterlive_characters"), &choice);
+	UI_UpdateCharacterPreview(&choice);
+	if (!characterPreview.loaded) {
+		Text_Paint(rect.x + 6, rect.y + rect.h / 2, 0.24f, colorWhite,
+			*UI_Cvar_VariableString("ui_alCharacterModel") ? "Preview unavailable" : "Choose a character", 0, 0, 0);
+		return;
+	}
+	UI_DrawPlayerView(rect.x, rect.y, rect.w, rect.h - 22, &characterPreview.player, uiInfo.uiDC.realTime / 2, angles);
+	Text_Paint(rect.x + 8, rect.y + rect.h - 7, 0.22f, colorWhite,
+		va("Skin: %s", UI_OutfitSkin(choice.model)), 0, 0, 0);
+}
+
+
 static void UI_OwnerDraw(float x, float y, float w, float h, float text_x, float text_y, int ownerDraw, int ownerDrawFlags, int align, float special, float scale, vec4_t color, qhandle_t shader, int textStyle) {
 	rectDef_t rect;
 
@@ -1672,6 +1901,11 @@ static void UI_OwnerDraw(float x, float y, float w, float h, float text_x, float
   rect.y = y + text_y;
   rect.w = w;
   rect.h = h;
+
+  if (ownerDraw == AL_CHARACTER_PREVIEW) {
+    UI_DrawCharacterPreview(rect);
+    return;
+  }
 
   if (UI_QLOwnerDraw(ownerDraw, &rect, scale, color, textStyle, shader)) return;
 
@@ -4506,6 +4740,18 @@ static void UI_BuildQ3Model_List(void) {
 }
 
 
+static void UI_MigrateAfterliveAbilityBindings( void ) {
+	char binding[MAX_STRING_CHARS];
+	int key;
+
+	for ( key = 1; key < 256; key++ ) {
+		trap_Key_GetBindingBuf( key, binding, sizeof( binding ) );
+		if ( !Q_stricmp( binding, "cmd ability" ) ) {
+			trap_Key_SetBinding( key, "+afterliveability" );
+		}
+	}
+}
+
 /*
 =================
 UI_Init
@@ -4515,10 +4761,18 @@ void _UI_Init( qboolean inGameLoad ) {
 	const char *menuSet;
 	int start;
 
+	memset(&characterPreview, 0, sizeof(characterPreview));
+	dragOrbit = NULL;
+	characterOrbit.yaw = 218;
+	characterOrbit.pitch = 8;
+
 	//uiInfo.inGameLoad = inGameLoad;
 
 	UI_RegisterCvars();
 	UI_InitMemory();
+	if ( !Q_stricmp( UI_Cvar_VariableString( "fs_game" ), "afterlive" ) ) {
+		UI_MigrateAfterliveAbilityBindings();
+	}
 
     UI_RefreshDisplayContext();
 
@@ -4661,7 +4915,31 @@ void _UI_KeyEvent( int key, qboolean down ) {
   if (Menu_Count() > 0) {
     menuDef_t *menu = Menu_GetFocused();
 		if (menu) {
-			if (key == K_ESCAPE && down && !Menus_AnyFullScreenVisible()) {
+			if (dragOrbit && (key == K_ESCAPE || Q_stricmp(menu->window.name, dragOrbit->menu))) {
+				dragOrbit = NULL;
+			}
+			if (key == K_MOUSE1) {
+				if (down) {
+					previewOrbit_t *orbit = NULL;
+					if (!Q_stricmp(menu->window.name, characterOrbit.menu)) orbit = &characterOrbit;
+					if (orbit) {
+						itemDef_t *item = Menu_FindItemByName(menu, orbit->item);
+						if (item && Rect_ContainsPoint(&item->window.rect, uiInfo.uiDC.cursorx, uiInfo.uiDC.cursory)) {
+							dragOrbit = orbit;
+							dragX = uiInfo.uiDC.cursorx;
+							dragY = uiInfo.uiDC.cursory;
+							return;
+						}
+					}
+				} else if (dragOrbit) {
+					dragOrbit = NULL;
+					Display_MouseMove(NULL, uiInfo.uiDC.cursorx, uiInfo.uiDC.cursory);
+					return;
+				}
+			}
+			if (key == K_ESCAPE && down && !Menus_AnyFullScreenVisible()
+				&& !Display_KeyBindPending() && Q_stricmp(menu->window.name, "afterlive_characters")
+) {
 				UI_QLScript("closeingame");
 			} else {
 				Menu_HandleKey(menu, key, down );
@@ -4699,6 +4977,20 @@ void _UI_MouseEvent( int x, int y )
 	}
 	uiInfo.uiDC.cursory = (int)(y * (float)SCREEN_HEIGHT / height);
 
+	if (dragOrbit) {
+		menuDef_t *menu = Menu_GetFocused();
+		if (menu && !Q_stricmp(menu->window.name, dragOrbit->menu)) {
+			/* The character camera orbits a fixed model; the weapon rotates in a fixed camera. */
+			float direction = dragOrbit == &characterOrbit ? -1.0f : 1.0f;
+			dragOrbit->yaw = fmod(dragOrbit->yaw + direction * (uiInfo.uiDC.cursorx - dragX) * 1.5f, 360);
+			dragOrbit->pitch = Com_Clamp(-85, 85, dragOrbit->pitch + direction * (uiInfo.uiDC.cursory - dragY));
+			dragX = uiInfo.uiDC.cursorx;
+			dragY = uiInfo.uiDC.cursory;
+			return;
+		}
+		dragOrbit = NULL;
+	}
+
 	if (Menu_Count() > 0 && (unsigned)uiInfo.uiDC.cursorx <= SCREEN_WIDTH && (unsigned)uiInfo.uiDC.cursory <= SCREEN_HEIGHT) {
 		Display_MouseMove(NULL, uiInfo.uiDC.cursorx, uiInfo.uiDC.cursory);
 	}
@@ -4715,8 +5007,46 @@ void UI_LoadNonIngame() {
 	uiInfo.inGameLoad = qfalse;
 }
 
+static void UI_AttachAfterliveItem(menuDef_t *hooks, const char *hookName, const char *menuName,
+	const char *itemName) {
+	menuDef_t *menu = Menus_FindByName(menuName);
+	itemDef_t *item = Menu_FindItemByName(hooks, hookName);
+
+	if (!menu || !item || item->parent == menu || menu->itemCount >= MAX_MENUITEMS) {
+		return;
+	}
+	item->parent = menu;
+	item->window.name = itemName;
+	menu->items[menu->itemCount++] = item;
+	Item_UpdatePosition(item);
+}
+
+static void UI_LoadAfterliveInGame(void) {
+	char info[MAX_INFO_STRING];
+	menuDef_t *hooks;
+	qboolean enabled = trap_GetConfigString(CS_SERVERINFO, info, sizeof(info))
+		&& atoi(Info_ValueForKey(info, "g_afterliveClasses")) != 0;
+	qboolean mod = !Q_stricmp(UI_Cvar_VariableString("fs_game"), "afterlive");
+
+	trap_Cvar_Set("ui_afterliveActive", enabled ? "1" : "0");
+	// weapon skins and their menu are out of the build until they are reworked
+	trap_Cvar_Set("ui_afterliveWeapons", "0");
+	if ((!enabled && !mod) || Menus_FindByName("afterlive_characters")) {
+		return;
+	}
+	if (enabled) UI_MigrateAfterliveAbilityBindings();
+	UI_ParseMenu("ui/afterlive.menu");
+	hooks = Menus_FindByName("afterlive_hooks");
+	if (hooks) {
+		UI_AttachAfterliveItem(hooks, "afterlive_nav", "ingame", "afterlive_nav");
+		UI_AttachAfterliveItem(hooks, "afterlive_weapons_nav", "ingame", "afterlive_weapons_nav");
+		UI_AttachAfterliveItem(hooks, "afterlive_ability", "ingame_controls", "actions");
+	}
+}
+
 void _UI_SetActiveMenu( uiMenuCommand_t menu ) {
 	char buf[256];
+	dragOrbit = NULL;
 
 	/* Retail 0x100100d0. Opening a menu replaces the key catcher with
 	 * KEYCATCH_UI; NEED_CD, BAD_CD_KEY and POSTGAME do nothing. */
@@ -4745,6 +5075,7 @@ void _UI_SetActiveMenu( uiMenuCommand_t menu ) {
 		}
 		return;
 	case UIMENU_INGAME:
+		UI_LoadAfterliveInGame();
 		trap_Cvar_Set("ui_mousePitch", (trap_Cvar_VariableValue("m_pitch") >= 0) ? "0" : "1");
 		trap_Cvar_Set("ui_cvGameType", "-1");
 		trap_Cvar_Set( "cl_paused", "1" );

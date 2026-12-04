@@ -6,7 +6,6 @@
 #include "ui_local.h"
 #include "ui_native.h"
 
-static unsigned int UI_SliderColor(float value);
 
 /* IDs and menu command grammar: retail menudef.h and UI_RunMenuScript
  * 0x1000b0e0 (vote 0x1000c35b, player commands 0x1000cd91..0x1000d300). */
@@ -225,7 +224,7 @@ qboolean UI_QLScript(const char *name) {
         const char *value = !strcmp(side, "team") ? "96" : "27";
         char packed[16];
         static const char *parts[] = {"Head", "Upper", "Lower"};
-        snprintf(packed, sizeof(packed), "0x%08x", UI_SliderColor((float)atof(value)));
+        snprintf(packed, sizeof(packed), "0x%08x", Q_PaletteSliderColor((float)atof(value)));
         for (i = 0; i < 3; ++i) {
             trap_Cvar_Set(va("ui_%s%sColor", side, parts[i]), value);
             /* Reapply defaults even if another settings path changed cg_*
@@ -292,30 +291,6 @@ void UI_DrawAdvertisementWaitScreen(const char *name) {
     Text_PaintCenter(320, 440, .5f, colorWhite, "Press ESC to cancel", 0);
 }
 
-/* Retail slider callback 0x10011240, palette data at 0x1002bb88.
- * The palette is an interoperability fact; interpolation is bounded here
- * instead of permitting the retail index to wrap outside the palette. */
-static unsigned int UI_SliderColor(float value) {
-    static const unsigned int palette[] = {
-        0x800000ff, 0x802300ff, 0x804000ff, 0x805e00ff, 0x808000ff,
-        0x5e8000ff, 0x408000ff, 0x238000ff, 0x008000ff, 0x008023ff,
-        0x008040ff, 0x00805eff, 0x008080ff, 0x005e80ff, 0x004080ff,
-        0x002380ff, 0x000080ff, 0x230080ff, 0x400080ff, 0x5e0080ff,
-        0x800080ff, 0x80005eff, 0x800040ff, 0x800023ff, 0x808080ff, 0x404040ff
-    };
-    float position = value <= 1 ? 0 : value * .25f, fraction;
-    unsigned int packed = 0;
-    int index, shift;
-    if (position >= 25) return palette[25];
-    index = (int)position; fraction = position - index;
-    for (shift = 0; shift <= 24; shift += 8) {
-        float a = (float)((palette[index] >> shift) & 255);
-        float b = (float)((palette[index + 1] >> shift) & 255);
-        packed |= (unsigned int)(a + (b - a) * fraction + .5f) << shift;
-    }
-    return packed;
-}
-
 /* Retail slider callback 0x10011240 targets. ui_teamColor/ui_enemyColor set
  * all three body parts; the rest set one cg_* packed color each. */
 typedef struct { vmCvar_t *cvar; const char *name, *targets[3]; } sliderColor_t;
@@ -343,7 +318,7 @@ static void UI_QLApplySliderColor(const sliderColor_t *slider, float value) {
     /* Retail ignores values at or below 0.001, so an unset slider never
      * clears a cg color. The upper bound is a robustness addition. */
     if (!slider || !(value > .001f) || value > 1e6f) return;
-    snprintf(color, sizeof(color), "0x%08x", UI_SliderColor(value));
+    snprintf(color, sizeof(color), "0x%08x", Q_PaletteSliderColor(value));
     for (i = 0; i < 3 && slider->targets[i]; ++i) trap_Cvar_Set(slider->targets[i], color);
 }
 void UI_QLSliderColorChanged(vmCvar_t *cvar) {
@@ -375,7 +350,7 @@ qboolean UI_QLVisible(int flags) {
 }
 
 void UI_QLPaletteColor(int index, vec4_t color) {
-    unsigned int packed = UI_SliderColor(index <= 1 ? 1 : (index - 1) * 4.0f);
+    unsigned int packed = Q_PaletteSliderColor(index <= 1 ? 1 : (index - 1) * 4.0f);
     int i;
     for (i = 0; i < 3; ++i) color[i] = ((packed >> (24 - i * 8)) & 255) / 128.0f;
     color[3] = 1;

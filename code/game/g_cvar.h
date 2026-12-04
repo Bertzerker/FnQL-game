@@ -17,6 +17,32 @@ G_CVAR( g_cheats, "sv_cheats", "", 0, 0, qfalse, qfalse )
 G_CVAR( g_mapname, "mapname", "", CVAR_SERVERINFO | CVAR_ROM, 0, qfalse, qfalse )
 G_CVAR( sv_fps, "sv_fps", "40", CVAR_ROM, 0, qfalse, qfalse )
 
+// Opt-in AfterLive game rules. The server chooses classes at spawn.
+G_CVAR( g_afterliveClasses, "g_afterliveClasses", "0", CVAR_LATCH, 0, qfalse, qfalse )
+// Quake Champions modes, set by the qcffa/qctdm/qcduel factories: the QC
+// arsenal and item spawns, and the champion choice (0 changes on respawn,
+// 1 is fixed from the match start to the end of the map)
+// Mode announcements are enabled at map start. Champion locking is server-side.
+G_CVAR( g_qcMode, "g_qcMode", "", CVAR_GAMERULE | CVAR_LATCH, 0, qfalse, qfalse )
+G_CVAR( g_qcChampionLock, "g_qcChampionLock", "", CVAR_GAMERULE, 0, qfalse, qfalse )
+// Warpath (factory qcwarpath on Domination, g_warpath.c): the moving point,
+// the Demon Rune half a lap ahead and kill points for the team
+G_CVAR( g_warpath, "g_warpath", "", CVAR_GAMERULE | CVAR_LATCH, 0, qfalse, qfalse )
+G_CVAR( g_warpathLapTime, "g_warpathLapTime", "150", CVAR_GAMERULE, 0, qfalse, qfalse )
+G_CVAR( g_warpathRadius, "g_warpathRadius", "160", CVAR_GAMERULE | CVAR_LATCH, 0, qfalse, qfalse )
+G_CVAR( g_warpathKillScore, "g_warpathKillScore", "1", CVAR_GAMERULE, 0, qfalse, qfalse )
+G_CVAR( g_warpathDemonTime, "g_warpathDemonTime", "60", CVAR_GAMERULE, 0, qfalse, qfalse )
+G_CVAR( g_warpathDemonHealth, "g_warpathDemonHealth", "300", CVAR_GAMERULE, 0, qfalse, qfalse )
+G_CVAR( g_warpathDemonDamage, "g_warpathDemonDamage", "2", CVAR_GAMERULE, 0, qfalse, qfalse )
+G_CVAR( g_warpathRuneRespawn, "g_warpathRuneRespawn", "30", CVAR_GAMERULE, 0, qfalse, qfalse )
+// Domination rules (g_domination.c): kill points, 3-point cap, auto-points,
+// capture radius and map pickups (qcdom factory)
+G_CVAR( g_domKillScore, "g_domKillScore", "0", CVAR_GAMERULE, 0, qfalse, qfalse )
+G_CVAR( g_domMaxPoints, "g_domMaxPoints", "0", CVAR_GAMERULE | CVAR_LATCH, 0, qfalse, qfalse )
+G_CVAR( g_domAutoPoints, "g_domAutoPoints", "0", CVAR_GAMERULE | CVAR_LATCH, 0, qfalse, qfalse )
+G_CVAR( g_domCaptureRadius, "g_domCaptureRadius", "0", CVAR_GAMERULE | CVAR_LATCH, 0, qfalse, qfalse )
+G_CVAR( g_domItemPickups, "g_domItemPickups", "0", CVAR_GAMERULE | CVAR_LATCH, 0, qfalse, qfalse )
+
 // latched vars
 G_CVAR( g_gametype, "g_gametype", "0", CVAR_ROM | CVAR_LATCH | CVAR_SERVERINFO, 0, qfalse, qfalse )
 

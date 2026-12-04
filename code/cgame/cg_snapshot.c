@@ -20,6 +20,7 @@ static void CG_ResetEntity( centity_t *cent ) {
 	}
 
 	cent->trailTime = cg.snap->serverTime;
+	cent->afterliveFxTime = 0;
 
 	VectorCopy (cent->currentState.origin, cent->lerpOrigin);
 	VectorCopy (cent->currentState.angles, cent->lerpAngles);
@@ -38,6 +39,9 @@ cent->nextState is moved to cent->currentState and events are fired
 static void CG_TransitionEntity( centity_t *cent ) {
 	cent->currentState = cent->nextState;
 	cent->currentValid = qtrue;
+	if ( cent->currentState.eType != ET_MISSILE ) {
+		cg.afterliveGrenadeUntil[cent->currentState.number] = 0;
+	}
 
 	// reset if the entity wasn't in the last frame or was teleported
 	if ( !cent->interpolate ) {
@@ -147,6 +151,17 @@ static void CG_TransitionSnapshot( void ) {
 		cent->snapShotTime = cg.snap->serverTime;
 	}
 
+	// A removed object stops contributing its loop to the mix on this snapshot.
+	if (cg_debugEvents.integer > 1) {
+		for (i = 0; i < oldFrame->numEntities; ++i) {
+			int slot = oldFrame->entities[i].number;
+			cent = &cg_entities[slot];
+			if (!cent->currentValid && cent->qcDebugLoop) {
+				CG_Printf("QC loop %i off\n", slot);
+				cent->qcDebugLoop = 0;
+			}
+		}
+	}
 	CG_UpdateTeamInfoFromSnapshot(cg.snap);
 	cg.nextSnap = NULL;
 

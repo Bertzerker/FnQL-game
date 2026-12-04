@@ -21,12 +21,46 @@ An item fires all of its targets when it is picked up.  If the toucher can't car
 "count" override quantity or duration on most items.
 */
 
+static const gitem_t qcItems[] = {
+/*QUAKED item_hourglass (.3 .3 1) (-16 -16 -16) (16 16 16) suspended
+Quake Champions modes only: takes a tenth of the full cooldown off the
+active ability.
+*/
+	{
+		"item_hourglass",
+		"sound/misc/w_pkup.wav",
+		{ "models/pickups/qc/hourglass/hourglass.md3" },
+/* icon */		"icons/qc_hourglass",
+/* pickup */	"Hourglass",
+		10,
+		IT_COOLDOWN,
+		0,
+/* timer */	0,
+/* retail */	{ 0, 0 },
+/* precache */ "",
+/* sounds */ ""
+	},
+
+	{
+		"item_health_special",
+		"sound/items/n_health.wav",
+		{ "models/pickups/qc/health/special.iqm" },
+		"icons/qc_health_special",
+		"Special Health",
+		25, IT_HEALTH, HEALTH_TIER_SPECIAL,
+		0, { 0, 0 }, "", ""
+	},
+};
+
+// The retail table in docs/contract/retail_tables.json ends at index 59.
+enum { RETAIL_ITEM_COUNT = 60 };
+
 // Quake Live item table.  Row order is part of the wire contract: an item's
 // index is its entity modelindex and its EV_ITEM_PICKUP parm, so this table
 // matches the retail bg_itemlist row for row (classname, pickup sound, model
 // slots, icon, pickup name, quantity, type and tag).  It is generated from
 // docs/contract/retail_tables.json and checked by scripts/check_wire_contract.py.
-gitem_t	bg_itemlist[] = 
+gitem_t	bg_itemlist[RETAIL_ITEM_COUNT + ARRAY_LEN(qcItems) + 1] =
 {
 	{ NULL },	// leave index 0 alone
 
@@ -1033,11 +1067,25 @@ gitem_t	bg_itemlist[] =
 /* sounds */ ""
 	},
 
+
 	// end of list marker
 	{ NULL }
 };
 
-int		bg_numItems = ARRAY_LEN( bg_itemlist ) - 1;
+int bg_numItems = RETAIL_ITEM_COUNT;
+int bg_qcMode;
+
+void BG_SetQCMode( int enabled ) {
+	bg_qcMode = enabled != 0;
+	if (bg_qcMode && bg_numItems == RETAIL_ITEM_COUNT) {
+		memcpy(bg_itemlist + RETAIL_ITEM_COUNT, qcItems, sizeof(qcItems));
+		bg_numItems += ARRAY_LEN(qcItems);
+	} else if (!bg_qcMode && bg_numItems != RETAIL_ITEM_COUNT) {
+		// Restore the sentinel used by classname scans as well as the wire count.
+		memset(bg_itemlist + RETAIL_ITEM_COUNT, 0, sizeof(qcItems));
+		bg_numItems = RETAIL_ITEM_COUNT;
+	}
+}
 
 
 /*
@@ -1181,6 +1229,146 @@ const int bg_weaponPackAmmo[WP_NUM_WEAPONS] = {
 	0, 0, 50, 5, 5, 5, 50, 5, 50, 2, 0, 5, 5, 100, 50
 };
 
+
+
+int BG_QCHealthCap( const playerState_t *ps, int healthTier ) {
+	const int bonus = healthTier == HEALTH_TIER_MEGA || healthTier == HEALTH_TIER_SPECIAL ? QC_OVERSTACK : 0;
+	return ps->stats[STAT_MAX_HEALTH] + bonus;
+}
+
+/*
+Quake Champions ammo limits on the reused slots (see bg_public.h): bullets
+150, shells 25, nails 150, bolts 15, rockets 25, cells 200, slugs 25.
+*/
+static const int qcWeaponMaxAmmo[WP_NUM_WEAPONS] = {
+	0, -1, 150, 25, 15, 25, 200, 10, 150, 25, -1, 150, 15, 150, 150
+};
+
+int BG_WeaponMaxAmmo( int weapon ) {
+	if ( weapon < 0 || weapon >= WP_NUM_WEAPONS ) {
+		return 0;
+	}
+	return bg_qcMode ? qcWeaponMaxAmmo[weapon] : bg_weaponMaxAmmo[weapon];
+}
+
+/*
+One pellet of the Quake Champions shotgun pattern on the unit disc: the
+centre, then rings of 3, 5 and 7 at a third, two thirds and the full
+spread.  Server and cgame trace the same points.
+*/
+void BG_QCShotgunOffset( int pellet, float *across, float *along ) {
+	int ring, first, count;
+	float radius, angle;
+
+	if ( pellet <= 0 ) {
+		*across = *along = 0.0f;
+		return;
+	}
+	if ( pellet < 4 ) {
+		ring = 1; first = 1; count = 3;
+	} else if ( pellet < 9 ) {
+		ring = 2; first = 4; count = 5;
+	} else {
+		ring = 3; first = 9; count = 7;
+	}
+	radius = ring / 3.0f;
+	angle = (float)( ( pellet - first ) * 2.0 * M_PI / count + ring * M_PI / 6.0 );
+	*across = radius * (float)cos( angle );
+	*along = radius * (float)sin( angle );
+}
+
+/*
+The pattern's axes: right and up of the view, rebuilt from the aim alone so
+the server and the cgame (which gets only the start and end of the blast)
+turn it the same way.  The rings stay upright on screen; an arbitrary
+perpendicular turned the whole pattern with the aim direction.
+*/
+void BG_QCShotgunAxes( const vec3_t aim, vec3_t side, vec3_t lift ) {
+	const vec3_t worldUp = { 0, 0, 1 };
+	CrossProduct( aim, worldUp, side );
+	if ( VectorNormalize( side ) < 0.001f ) {	// straight up or down
+		PerpendicularVector( side, aim );
+	}
+	CrossProduct( side, aim, lift );
+	VectorNormalize( lift );
+}
+
+/* 1 bullets, 2 shells, 3 nails, 4 bolts; 0 for weapons without a pair */
+int BG_QCAmmoFamily( int weapon ) {
+	switch ( weapon ) {
+	case WP_MACHINEGUN: case WP_HEAVY_MACHINEGUN: case WP_CHAINGUN: return 1;
+	case WP_BFG: case WP_SHOTGUN: return 2;
+	case WP_NAILGUN: case WP_PLASMAGUN: return 3;
+	case WP_GRENADE_LAUNCHER: case WP_PROX_LAUNCHER: return 4;
+	default: return 0;
+	}
+}
+
+int BG_QCStarterWeapon( int family ) {
+	switch ( family ) {
+	case 1: return WP_MACHINEGUN;
+	case 2: return WP_BFG;
+	case 3: return WP_NAILGUN;
+	case 4: return WP_GRENADE_LAUNCHER;
+	default: return WP_NONE;
+	}
+}
+
+/* The ammo a placed weapon gives in the QC modes (the item's quantity otherwise):
+   the Super Nailgun comes with 100 nails, QL's plasma gun item has 50. */
+int BG_QCPickupAmmo( int weapon, int quantity ) {
+	if ( bg_qcMode && weapon == WP_PLASMAGUN ) {
+		return 100;
+	}
+	return quantity;
+}
+
+int BG_QCUpgradeWeapon( int family ) {
+	switch ( family ) {
+	case 1: return WP_HEAVY_MACHINEGUN;
+	case 2: return WP_SHOTGUN;
+	case 3: return WP_PLASMAGUN;
+	default: return WP_NONE;
+	}
+}
+
+/* The slot that holds a family's ammo: the upgrade once owned, else the starter. */
+int BG_QCAmmoWeapon( const playerState_t *ps, int weapon ) {
+	const int family = BG_QCAmmoFamily( weapon );
+	int upgrade;
+
+	if ( !bg_qcMode || !family ) {
+		return weapon;
+	}
+	upgrade = BG_QCUpgradeWeapon( family );
+	if ( upgrade && ( ps->stats[STAT_WEAPONS] & ( 1 << upgrade ) ) ) {
+		return upgrade;
+	}
+	return BG_QCStarterWeapon( family );
+}
+
+// The inventory sent in snapshots owns one weapon and one ammo slot per QC pair.
+void BG_QCMergeWeaponFamilies( playerState_t *ps ) {
+	if ( !bg_qcMode ) return;
+	for ( int family = 1; family <= 3; ++family ) {
+		int starter = BG_QCStarterWeapon( family );
+		int upgrade = BG_QCUpgradeWeapon( family );
+		if ( !(ps->stats[STAT_WEAPONS] & (1 << upgrade)) ) continue;
+		if ( ps->ammo[starter] < 0 ) ps->ammo[upgrade] = -1;
+		else if ( ps->ammo[starter] && ps->ammo[upgrade] >= 0 ) {
+			int total = ps->ammo[upgrade] + ps->ammo[starter];
+			int limit = BG_WeaponMaxAmmo( upgrade );
+			ps->ammo[upgrade] = limit > 0 && total > limit ? limit : total;
+		}
+		ps->ammo[starter] = 0;
+		ps->stats[STAT_WEAPONS] &= ~(1 << starter);
+		if ( ps->weapon == starter ) {
+			ps->weapon = upgrade;
+			ps->weaponstate = WEAPON_READY;
+		}
+	}
+}
+
 /*
 ================
 BG_CanTieredArmorBeGrabbed
@@ -1247,6 +1435,12 @@ qboolean BG_CanItemBeGrabbed( int gametype, const entityState_t *ent, const play
 		if ( ps->pm_flags & PMF_INFECTED ) {
 			return qfalse;
 		}
+		if ( bg_qcMode && !ent->modelindex2 && ( ps->stats[STAT_WEAPONS] & ( 1 << item->giTag ) ) ) {
+			const int ammoWeapon = BG_QCAmmoWeapon( ps, item->giTag );
+			if ( ps->ammo[ammoWeapon] < 0 || ps->ammo[ammoWeapon] >= BG_WeaponMaxAmmo( ammoWeapon ) ) {
+				return qfalse;
+			}
+		}
 		// with weapons staying, a weapon held with ammo is left for others
 		return weaponRespawn || !( ps->stats[STAT_WEAPONS] & ( 1 << item->giTag ) )
 			|| !ps->ammo[item->giTag] || ent->modelindex2;
@@ -1259,8 +1453,8 @@ qboolean BG_CanItemBeGrabbed( int gametype, const entityState_t *ent, const play
 		if ( item->giTag == WP_NUM_WEAPONS ) {
 			int w;
 			for ( w = WP_MACHINEGUN; w < WP_NUM_WEAPONS; w++ ) {
-				if ( ( ps->stats[STAT_WEAPONS] & ( 1 << w ) ) && bg_weaponMaxAmmo[w] > 0
-					&& ps->ammo[w] < bg_weaponMaxAmmo[w] ) {
+				if ( ( ps->stats[STAT_WEAPONS] & ( 1 << w ) ) && BG_WeaponMaxAmmo( w ) > 0
+					&& ps->ammo[w] < BG_WeaponMaxAmmo( w ) ) {
 					return qtrue;
 				}
 			}
@@ -1269,15 +1463,24 @@ qboolean BG_CanItemBeGrabbed( int gametype, const entityState_t *ent, const play
 		if ( item->giTag <= WP_NONE || item->giTag >= WP_NUM_WEAPONS ) {
 			return qfalse;
 		}
-		return ps->ammo[ item->giTag ] < bg_weaponMaxAmmo[ item->giTag ];
+		return ps->ammo[ BG_QCAmmoWeapon( ps, item->giTag ) ] < BG_WeaponMaxAmmo( BG_QCAmmoWeapon( ps, item->giTag ) );
 
 	case IT_ARMOR:
+		if ( bg_qcMode ) {
+			// QC stacks: Light Armor up to the champion's maximum armor
+			// (stats[STAT_ARMOR_TIER]), Heavy Armor and shards past it
+			return ps->stats[STAT_ARMOR] < ps->stats[STAT_ARMOR_TIER]
+				+ ( item->giTag == ARMOR_TIER_RED || item->giTag == ARMOR_TIER_SHARD ? QC_OVERSTACK : 0 );
+		}
 		if ( armorTiered ) {
 			return BG_CanTieredArmorBeGrabbed( item, ps );
 		}
 		return ps->stats[STAT_ARMOR] < ps->stats[STAT_MAX_HEALTH] * 2;
 
 	case IT_HEALTH:
+		if ( bg_qcMode ) {
+			return ps->stats[STAT_HEALTH] < BG_QCHealthCap( ps, item->giTag );
+		}
 		// small and mega healths will go over the max, otherwise
 		// don't pick up if already at max
 		if ( item->quantity == 5 || item->quantity == 100 ) {
@@ -1287,6 +1490,7 @@ qboolean BG_CanItemBeGrabbed( int gametype, const entityState_t *ent, const play
 
 	case IT_POWERUP:
 	case IT_KEY:
+	case IT_COOLDOWN:
 		return qtrue;
 
 	case IT_HOLDABLE:

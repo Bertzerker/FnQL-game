@@ -123,6 +123,13 @@ static void CG_ShotgunEjectBrass( centity_t *cent ) {
 		xoffset[1] = offset[0] * v[0][1] + offset[1] * v[1][1] + offset[2] * v[2][1];
 		xoffset[2] = offset[0] * v[0][2] + offset[1] * v[1][2] + offset[2] * v[2][2];
 		VectorAdd( cent->lerpOrigin, xoffset, re->origin );
+		int slot = cent->currentState.clientNum;
+		if (cgs.qcMode && slot >= 0 && slot < MAX_CLIENTS) {
+			int hand = cg.afterliveDualUntil[slot] > cg.time && cg.afterliveLeftShot[slot];
+			int age = cg.time - cg.shotgunEjection[slot][hand].time;
+			if (cg.shotgunEjection[slot][hand].weapon == cent->currentState.weapon && age >= 0 && age < 100)
+				VectorCopy(cg.shotgunEjection[slot][hand].ports[i], re->origin);
+		}
 		VectorCopy( re->origin, le->pos.trBase );
 		if ( CG_PointContents( re->origin, -1 ) & CONTENTS_WATER ) {
 			waterScale = 0.10f;
@@ -149,6 +156,10 @@ static void CG_ShotgunEjectBrass( centity_t *cent ) {
 		le->leFlags = LEF_TUMBLE;
 		le->leBounceSoundType = LEBS_BRASS;
 		le->leMarkType = LEMT_NONE;
+		// QC modes: the shell becomes a physics prop that tumbles and comes to rest
+		if ( cgs.qcMode && CG_AfterLiveShellProp( re->hModel, re->origin, le->pos.trDelta, le->endTime - cg.time ) ) {
+			le->endTime = cg.time;
+		}
 	}
 }
 
@@ -651,18 +662,469 @@ qhandle_t CG_LightningBoltShader( void ) {
 	return shader ? shader : cgs.media.lightningShader;
 }
 
-/*
-=================
-CG_RegisterWeapon
+static void CG_LoadPickupFit( weaponInfo_t *wi, const char *model ) {
+	char path[MAX_QPATH], data[128];
+	fileHandle_t file = FS_INVALID_HANDLE;
+	int length;
 
-The server says this item is used on this level
-=================
+	wi->pickupScale = 1.0f;
+	VectorClear( wi->pickupOffset );
+	COM_StripExtension( model, path, sizeof(path) );
+	Q_strcat( path, sizeof(path), "_pickup.cfg" );
+	length = trap_FS_FOpenFile( path, &file, FS_READ );
+	if ( file == FS_INVALID_HANDLE ) {
+		return;
+	}
+	if ( length > 0 && length < (int)sizeof(data) ) {
+		trap_FS_Read( data, length, file );
+		data[length] = '\0';
+		CG_ParsePickupFit( data, &wi->pickupScale, wi->pickupOffset );
+	}
+	trap_FS_FCloseFile( file );
+}
+
+/*
+Weapon variants (Esc > Weapon Variants) load models/weapons/qc/<slug>.  They
+are used where QC models belong: the QC modes, and the older AfterLive class
+games (g_afterliveClasses).  The stock Quake Live modes keep the stock models.
+
+In the QC modes every QC weapon has its own slot (bg_public.h).  The menu
+offers the Shotgun under the Super Shotgun, the Nailgun under the Super
+Nailgun and the Tri-bolt under the Rocket Launcher; such a choice goes to
+the weapon of its family.
 */
+enum {
+	VC_GAUNTLET, VC_MACHINEGUN, VC_SHOTGUN, VC_ROCKET, VC_LIGHTNING, VC_RAILGUN,
+	VC_NAILGUN, VC_HMG, VC_SG, VC_NG, VC_TRIBOLT, VC_COUNT
+};
+static const struct { const char *name, *initial; } variantCvarDefs[VC_COUNT] = {
+	{ "al_weapon_gauntlet", "gau" }, { "al_weapon_machinegun", "mg" },
+	{ "al_weapon_shotgun", "ssg" }, { "al_weapon_rocket", "rl" },
+	{ "al_weapon_lightning", "lg" }, { "al_weapon_railgun", "rg" },
+	{ "al_weapon_nailgun", "sng" }, { "al_weapon_hmg", "hmg" },
+	{ "al_weapon_sg", "sg" }, { "al_weapon_ng", "ng" }, { "al_weapon_tribolt", "tb" }
+};
+static vmCvar_t variantCvars[VC_COUNT];
+
+typedef struct {
+	int cvar;
+	const char *initial, *family, *alternate;
+	int shared;		// a menu slot whose choice may belong to this weapon, or -1
+} weaponVariantSlot_t;
+
+static const weaponVariantSlot_t legacySlots[WP_NUM_WEAPONS] = {
+	[WP_GAUNTLET] = { VC_GAUNTLET, "gau", "gau", NULL, -1 },
+	[WP_MACHINEGUN] = { VC_MACHINEGUN, "mg", "mg", NULL, -1 },
+	[WP_SHOTGUN] = { VC_SHOTGUN, "ssg", "ssg", "sg", -1 },
+	[WP_ROCKET_LAUNCHER] = { VC_ROCKET, "rl", "rl", "tb", -1 },
+	[WP_LIGHTNING] = { VC_LIGHTNING, "lg", "lg", NULL, -1 },
+	[WP_RAILGUN] = { VC_RAILGUN, "rg", "rg", NULL, -1 },
+	[WP_NAILGUN] = { VC_NAILGUN, "sng", "sng", "ng", -1 },
+	[WP_HEAVY_MACHINEGUN] = { VC_HMG, "hmg", "hmg", NULL, -1 }
+};
+static const weaponVariantSlot_t qcSlots[WP_NUM_WEAPONS] = {
+	[WP_GAUNTLET] = { VC_GAUNTLET, "gau", "gau", NULL, -1 },
+	[WP_MACHINEGUN] = { VC_MACHINEGUN, "mg", "mg", NULL, -1 },
+	[WP_HEAVY_MACHINEGUN] = { VC_HMG, "hmg", "hmg", NULL, -1 },
+	[WP_BFG] = { VC_SG, "sg", "sg", NULL, VC_SHOTGUN },
+	[WP_SHOTGUN] = { VC_SHOTGUN, "ssg", "ssg", NULL, -1 },
+	[WP_NAILGUN] = { VC_NG, "ng", "ng", NULL, VC_NAILGUN },
+	[WP_PLASMAGUN] = { VC_NAILGUN, "sng", "sng", NULL, -1 },
+	[WP_GRENADE_LAUNCHER] = { VC_TRIBOLT, "tb", "tb", NULL, VC_ROCKET },
+	[WP_ROCKET_LAUNCHER] = { VC_ROCKET, "rl", "rl", NULL, -1 },
+	[WP_LIGHTNING] = { VC_LIGHTNING, "lg", "lg", NULL, -1 },
+	[WP_RAILGUN] = { VC_RAILGUN, "rg", "rg", NULL, -1 }
+};
+static qboolean variantsRegistered;
+
+void CG_RegisterWeaponVariants( void ) {
+	char game[MAX_QPATH];
+	trap_Cvar_VariableStringBuffer( "fs_game", game, sizeof(game) );
+	variantsRegistered = !Q_stricmp( game, "afterlive" );
+	/* The weapon skins (al_weapon_*) are out of the build until they are
+	   reworked: the cvars stay unregistered, so every slot loads its own QC
+	   weapon (slot->initial) and an old al_weapon_* setting is ignored. */
+}
+
+static const weaponVariantSlot_t *CG_VariantSlot( int weapon ) {
+	const weaponVariantSlot_t *table = cgs.qcMode ? qcSlots : legacySlots;
+	if ( !variantsRegistered || !cgs.qcActive || weapon <= WP_NONE || weapon >= WP_NUM_WEAPONS ) return NULL;
+	return table[weapon].family ? &table[weapon] : NULL;
+}
+
+static qboolean CG_VariantFamily( const char *slug, const char *family ) {
+	size_t n;
+	if ( !family ) return qfalse;
+	n = strlen( family );
+	return !strncmp( slug, family, n ) && (slug[n] == '_' || !slug[n]);
+}
+
+/* The slug for a weapon; *own is set when it is the weapon's own menu choice. */
+static const char *CG_VariantChoice( const weaponVariantSlot_t *slot, qboolean *own ) {
+	const char *value = variantCvars[slot->cvar].string;
+	*own = qfalse;
+	if ( CG_VariantFamily( value, slot->family ) || CG_VariantFamily( value, slot->alternate ) ) {
+		*own = qtrue;
+		return value;
+	}
+	if ( slot->shared >= 0 && CG_VariantFamily( variantCvars[slot->shared].string, slot->family ) ) {
+		return variantCvars[slot->shared].string;
+	}
+	return slot->initial;
+}
+
+static unsigned CG_ReadLE32( const byte *p ) {
+	return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+}
+
+static void CG_LoadWeaponIQMAnims( weaponInfo_t *wi, const char *path ) {
+	byte buf[4096];
+	fileHandle_t file = FS_INVALID_HANDLE;
+	int length, readLen;
+	unsigned numText, ofsText, numAnims, ofsAnims, i;
+
+	wi->hasWeaponAnims = qfalse;
+	memset( &wi->animKick, 0, sizeof( wi->animKick ) );
+	memset( &wi->animIdle, 0, sizeof( wi->animIdle ) );
+	memset( &wi->animFire, 0, sizeof( wi->animFire ) );
+	memset( &wi->animSpin, 0, sizeof( wi->animSpin ) );
+
+	length = trap_FS_FOpenFile( path, &file, FS_READ );
+	if ( file == FS_INVALID_HANDLE ) {
+		return;
+	}
+	if ( length < 124 ) {
+		trap_FS_FCloseFile( file );
+		return;
+	}
+	readLen = length < (int)sizeof( buf ) ? length : (int)sizeof( buf );
+	trap_FS_Read( buf, readLen, file );
+	trap_FS_FCloseFile( file );
+
+	if ( memcmp( buf, "INTERQUAKEMODEL", 15 ) != 0 || CG_ReadLE32( buf + 16 ) != 2 ) {
+		return;
+	}
+	numText = CG_ReadLE32( buf + 28 );
+	ofsText = CG_ReadLE32( buf + 32 );
+	numAnims = CG_ReadLE32( buf + 84 );
+	if ( numAnims == 0 ) {
+		return;
+	}
+	ofsAnims = CG_ReadLE32( buf + 88 );
+	if ( ofsText < 124 || ofsText > (unsigned)readLen || numText > (unsigned)readLen - ofsText ) {
+		return;
+	}
+	if ( ofsAnims < 124 || ofsAnims > (unsigned)readLen || numAnims > ( (unsigned)readLen - ofsAnims ) / 20 ) {
+		return;
+	}
+
+	for ( i = 0; i < numAnims; ++i ) {
+		const byte *a = buf + ofsAnims + i * 20;
+		unsigned nameOff = CG_ReadLE32( a + 0 );
+		unsigned first = CG_ReadLE32( a + 4 );
+		unsigned count = CG_ReadLE32( a + 8 );
+		unsigned flags = CG_ReadLE32( a + 16 );
+		float fps;
+		const char *name;
+		if ( nameOff >= numText ) {
+			continue;
+		}
+		name = (const char *)( buf + ofsText + nameOff );
+		if ( !memchr( name, '\0', numText - nameOff ) ) {
+			continue;
+		}
+		memcpy( &fps, a + 12, sizeof( fps ) );
+		unsigned totalFrames = CG_ReadLE32( buf + 92 );
+		if ( !count || first >= totalFrames || count > totalFrames - first ||
+		     totalFrames > 0x7fffffffU || !(fps > 0.0f && fps <= 1000.0f) ) continue;
+		if ( !Q_stricmp( name, "idle" ) ) {
+			wi->animIdle.firstFrame = (int)first;
+			wi->animIdle.numFrames = (int)count;
+			wi->animIdle.fps = fps;
+			wi->animIdle.flags = (int)flags;
+		} else if ( !Q_stricmp( name, "fire" ) ) {
+			wi->animFire.firstFrame = (int)first;
+			wi->animFire.numFrames = (int)count;
+			wi->animFire.fps = fps;
+			wi->animFire.flags = (int)flags;
+			wi->hasWeaponAnims = qtrue;
+		} else if ( !Q_stricmp( name, "kick" ) ) {
+            wi->animKick.firstFrame = (int)first;
+            wi->animKick.numFrames = (int)count;
+            wi->animKick.fps = fps;
+            wi->animKick.flags = (int)flags;
+        } else if ( !Q_stricmp( name, "spin" ) ) {
+			wi->animSpin.firstFrame = (int)first;
+			wi->animSpin.numFrames = (int)count;
+			wi->animSpin.fps = fps;
+			wi->animSpin.flags = (int)flags;
+		}
+	}
+    // The original MG, HMG, SG and LG contain just the authored kick.
+    if ( !wi->hasWeaponAnims && wi->animKick.numFrames > 1 ) {
+        wi->animFire = wi->animKick;
+        wi->animIdle = wi->animKick;
+        wi->animIdle.numFrames = 1;
+        wi->hasWeaponAnims = qtrue;
+    }
+}
+
+// Frame 218 of each equipped weapon bank starts its baked hand IK. Both
+// presentations use the same muzzle event and the IQM's authored sample rate.
+void CG_ApplyGripKick( refEntity_t *torso, centity_t *cent ) {
+    int weapon = cent->currentState.weapon;
+    int pose = torso->frame % 256;
+    if ( weapon <= WP_NONE || weapon >= WP_NUM_WEAPONS || (cent->currentState.eFlags & EF_DEAD) ||
+         (pose != 155 && (pose < 134 || pose > 139)) ) return;
+    CG_RegisterWeapon( weapon );
+    const weaponInfo_t *wi = &cg_weapons[weapon];
+    int elapsed = cg.time - cent->muzzleFlashTime;
+    if ( !wi->qcGripModel || wi->animKick.numFrames < 2 || wi->animKick.numFrames > 38 ||
+         cent->muzzleFlashTime <= 0 || elapsed < 0 ) return;
+    float phase = elapsed * .001f * wi->animKick.fps;
+    if ( phase >= wi->animKick.numFrames - 1 ) return;
+    int first = (torso->frame / 256) * 256 + 218;
+    int step = (int)phase;
+    torso->oldframe = first + step;
+    torso->frame = torso->oldframe + 1;
+    torso->backlerp = 1.0f - (phase - step);
+    if (cg_debugAnim.integer >= 3)
+        CG_Printf("GripKick slot=%d ms=%d key=%d lerp=%.3f\n",weapon,elapsed,step,torso->backlerp);
+}
+
+static qboolean CG_LoadVariantModels( weaponInfo_t *wi, const char *slug, const weaponVariantSlot_t *slot, char *model ) {
+	qhandle_t body = 0, hand, flash;
+	const char *p;
+	wi->hasWeaponAnims = qfalse;
+	memset( &wi->animKick, 0, sizeof( wi->animKick ) );
+	memset( &wi->animIdle, 0, sizeof( wi->animIdle ) );
+	memset( &wi->animFire, 0, sizeof( wi->animFire ) );
+	memset( &wi->animSpin, 0, sizeof( wi->animSpin ) );
+	if ( !CG_VariantFamily(slug, slot->family) && !CG_VariantFamily(slug, slot->alternate) ) return qfalse;
+	if ( strlen(slug) + sizeof("models/weapons/qc//w_pickup.cfg") > MAX_QPATH ) return qfalse;
+	for ( p = slug; *p; ++p ) {
+		if ( (*p < 'a' || *p > 'z') && (*p < '0' || *p > '9') && *p != '_' ) return qfalse;
+	}
+	Com_sprintf( model, MAX_QPATH, "models/weapons/qc/%s/w.iqm", slug );
+	if ( trap_FS_FOpenFile( model, NULL, FS_READ ) > 0 ) {
+		body = trap_R_RegisterModel( model );
+	}
+	if ( body ) {
+		CG_LoadWeaponIQMAnims( wi, model );
+		if ( strcmp(slug, slot->initial) ) wi->animKick.numFrames = 0;
+		if ( wi->hasWeaponAnims && !strcmp(slug, "gau") ) {
+			const char *right = "models/weapons/qc/gau/anarki.iqm", *left = "models/weapons/qc/gau/bj_left.iqm";
+			if (trap_FS_FOpenFile(right, NULL, FS_READ) > 0) wi->wornCuffIQM = trap_R_RegisterModel(right);
+			if (trap_FS_FOpenFile(left, NULL, FS_READ) > 0) wi->leftCuffIQM = trap_R_RegisterModel(left);
+		}
+	} else {
+		Com_sprintf( model, MAX_QPATH, "models/weapons/qc/%s/w.md3", slug );
+		body = trap_R_RegisterModel( model );
+	}
+	if ( !body ) return qfalse;
+	hand = trap_R_RegisterModel( va("models/weapons/qc/%s/w_hand.md3", slug) );
+	flash = trap_R_RegisterModel( va("models/weapons/qc/%s/w_flash.md3", slug) );
+	if ( !hand || !flash ) return qfalse;
+	wi->weaponModel = body;
+	wi->handsModel = hand;
+	wi->flashModel = flash;
+	wi->barrelModel = 0; // QC models include the barrel in the body.
+	return qtrue;
+}
+
+static void CG_RefreshWeaponModels( weaponInfo_t *wi, int weaponNum ) {
+	const gitem_t *item = wi->item;
+	const char *model = item->world_model[0];
+	char variant[MAX_QPATH], stem[MAX_QPATH];
+	vec3_t mins, maxs;
+	int i;
+	const weaponVariantSlot_t *slot = CG_VariantSlot( weaponNum );
+	qboolean loaded = qfalse, own;
+	if ( slot ) {
+		const char *choice = CG_VariantChoice( slot, &own );
+		loaded = CG_LoadVariantModels( wi, choice, slot, variant );
+		if ( !loaded && strcmp(choice, slot->initial) ) {
+			CG_Printf( "Unavailable weapon variant %s. Using %s.\n", choice, slot->initial );
+			if ( own ) trap_Cvar_Set( variantCvarDefs[slot->cvar].name, slot->initial );
+			loaded = CG_LoadVariantModels( wi, slot->initial, slot, variant );
+		}
+	}
+	if ( loaded ) {
+		model = variant;
+	} else {
+		COM_StripExtension( model, stem, sizeof(stem) );
+		wi->weaponModel = trap_R_RegisterModel( model );
+		wi->flashModel = trap_R_RegisterModel( va("%s_flash.md3", stem) );
+		wi->barrelModel = trap_R_RegisterModel( va("%s_barrel.md3", stem) );
+		wi->handsModel = trap_R_RegisterModel( va("%s_hand.md3", stem) );
+		if ( !wi->handsModel ) wi->handsModel = trap_R_RegisterModel( "models/weapons2/shotgun/shotgun_hand.md3" );
+	}
+	wi->qcGripModel = loaded;
+	// Map and dropped QC items have a centred world mesh. A player's variant
+	// still controls the models attached to their hands in both camera views.
+	if ( cgs.qcMode && qcSlots[weaponNum].family ) {
+		itemInfo_t *visual = &cg_items[item - bg_itemlist];
+		const char *family = qcSlots[weaponNum].family;
+		const char *rip = va( "models/pickups/qcrip/%s.iqm", family );
+		qhandle_t pickup = 0;
+		if ( trap_FS_FOpenFile( rip, NULL, FS_READ ) > 0 ) {
+			pickup = trap_R_RegisterModel( rip );
+			if ( pickup ) visual->qcPedestal = trap_R_RegisterModel( "models/pickups/qcrip/base.iqm" );
+		}
+		if ( !pickup && loaded ) pickup = trap_R_RegisterModel( va( "models/pickups/qc/weapons/%s.md3", family ) );
+		if ( pickup ) {
+			cg_items[item - bg_itemlist].models[0] = pickup;
+			VectorClear( wi->weaponMidpoint );
+			VectorClear( wi->pickupOffset );
+			wi->pickupScale = 1.0f;
+			return;
+		}
+	}
+	cg_items[item - bg_itemlist].models[0] = wi->weaponModel;
+	trap_R_ModelBounds( wi->weaponModel, mins, maxs );
+	for ( i = 0; i < 3; i++ ) wi->weaponMidpoint[i] = mins[i] + 0.5f * (maxs[i] - mins[i]);
+	CG_LoadPickupFit( wi, model );
+}
+
+/* The grip bank of the Rigify IQM champions for the weapon in hand. */
+int CG_QCGripBank( int weapon ) {
+    if (cgs.qcMode) {
+        switch (weapon) {
+        case WP_RAILGUN: return 1;
+        case WP_GAUNTLET: return 2;
+        case WP_HEAVY_MACHINEGUN: return 3;
+        case WP_BFG: return 4;
+        case WP_SHOTGUN: return 5;
+        case WP_NAILGUN: return 6;
+        case WP_PLASMAGUN: return 7;
+        case WP_GRENADE_LAUNCHER: return 8;
+        case WP_ROCKET_LAUNCHER: return 9;
+        case WP_LIGHTNING: return 10;
+        default: return 0;
+        }
+    }
+    switch (weapon) {
+    case WP_RAILGUN: return 1;
+    case WP_GAUNTLET: return 2;
+    case WP_HEAVY_MACHINEGUN: return 3;
+    case WP_SHOTGUN: return CG_VariantFamily(variantCvars[VC_SHOTGUN].string,"sg") ? 4 : 5;
+    case WP_NAILGUN: return CG_VariantFamily(variantCvars[VC_NAILGUN].string,"ng") ? 6 : 7;
+    case WP_ROCKET_LAUNCHER: return CG_VariantFamily(variantCvars[VC_ROCKET].string,"tb") ? 8 : 9;
+    case WP_LIGHTNING: return 10;
+    default: return 0;
+    }
+}
+
+void CG_UpdateWeaponVariants( void ) {
+	// weapon skins are out of the build (CG_RegisterWeaponVariants): the
+	// models never change after registration
+}
+
+/*
+The QC arsenal on the reused slots: the WP_BFG slot is the Shotgun, the
+plasma gun fires the Super Nailgun's nails.
+*/
+static void CG_QCShellModel( void ) {
+	qhandle_t shell = trap_R_RegisterModel( "models/weapons/qc/ssg/shell_rip.iqm" );
+	if ( !shell ) shell = trap_R_RegisterModel( "models/weapons/qc/ssg/shell.iqm" );
+	if ( shell ) {
+		cgs.media.shotgunBrassModel = shell;
+	}
+}
+
+static void CG_QCWeaponEffects( int weaponNum, weaponInfo_t *wi ) {
+	if ( !cgs.qcMode ) return;
+	if ( weaponNum == WP_NAILGUN || weaponNum == WP_PLASMAGUN ) {
+		wi->qcNailModel = trap_R_RegisterModel( "models/weapons/qc/sng/nail.iqm" );
+	}
+	switch ( weaponNum ) {
+	case WP_SHOTGUN:
+		wi->weaponIcon = trap_R_RegisterShader( "icons/iconw_ssg" );
+		CG_QCShellModel();
+		break;
+	case WP_ROCKET_LAUNCHER: {
+		// the rocket from the weapon model, nose along +X like any missile
+		qhandle_t rocket = trap_R_RegisterModel( "models/weapons/qc/rl/rocket.iqm" );
+		if ( rocket ) {
+			wi->missileModel = rocket;
+		}
+		break;
+	}
+	case WP_BFG:
+		CG_QCShellModel();
+		wi->readySound = 0;
+		wi->missileModel = 0;
+		wi->missileSound = 0;
+		wi->missileDlight = 0;
+		MAKERGB( wi->flashDlightColor, 1, 1, 0 );
+		wi->flashSound[0] = trap_S_RegisterSound( "sound/weapons/shotgun/sshotf1b.wav", qfalse );
+		wi->ejectBrassFunc = CG_ShotgunEjectBrass;
+		wi->weaponIcon = trap_R_RegisterShader( "icons/iconw_shotgun" );
+		break;
+	case WP_PLASMAGUN:
+		wi->missileModel = trap_R_RegisterModel( "models/weaphits/nail.md3" );
+		wi->missileTrailFunc = CG_NailTrail;
+		wi->missileSound = 0;
+		wi->missileDlight = 0;
+		wi->trailRadius = 16;
+		wi->wiTrailTime = 250;
+		MAKERGB( wi->flashDlightColor, 1, 0.75f, 0 );
+		wi->flashSound[0] = trap_S_RegisterSound( "sound/weapons/nailgun/wnalfire.wav", qfalse );
+		wi->weaponIcon = trap_R_RegisterShader( "icons/iconw_nailgun" );
+		break;
+	case WP_NAILGUN:
+		wi->weaponIcon = trap_R_RegisterShader( "icons/iconw_ng" );
+		break;
+	case WP_GRENADE_LAUNCHER: {
+		// Tri-bolt: the bolt from the weapon model, nose along +X like any missile
+		qhandle_t bolt = trap_R_RegisterModel( "models/weapons/qc/tb/bolt.iqm" );
+		if ( bolt ) {
+			wi->missileModel = bolt;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+// Sprites reconstructed at the recording's 30 Hz. Radius is in game units.
+typedef struct {
+	const char *name;
+	int frames;
+	float radius;
+	int impactFrames;
+	float impactRadius;
+} qcWeaponFx_t;
+
+static const qcWeaponFx_t qcWeaponFx[WP_NUM_WEAPONS] = {
+	[WP_HEAVY_MACHINEGUN] = {"hmg", 3, 6.0f},
+	[WP_MACHINEGUN]       = {"hmg", 3, 4.5f},
+	[WP_SHOTGUN]          = {"ssg", 3, 9.0f},
+	[WP_BFG]              = {"ssg", 3, 6.75f},
+	[WP_PLASMAGUN]        = {"sng", 2, 5.0f},
+	// CG_QCImpactWeapon routes unmarked Super Nailgun hits to the nail impact.
+	[WP_NAILGUN]          = {"sng", 2, 3.75f, 4, 12.0f},
+	[WP_GRENADE_LAUNCHER] = {"tb", 2, 7.0f, 6, 43.0f},
+	[WP_ROCKET_LAUNCHER]  = {"rl", 2, 12.0f, 15, 84.0f},
+	[WP_RAILGUN]          = {"rg", 4, 6.5f},
+	[WP_LIGHTNING]        = {"lg", 8, 3.2f},
+};
+
+static void CG_RegisterQCWeaponFx(weaponInfo_t *wi, int weaponNum) {
+	const qcWeaponFx_t *fx = &qcWeaponFx[weaponNum];
+	if (!cgs.qcMode || !fx->name || trap_FS_FOpenFile("scripts/qcshot.shader", NULL, FS_READ) <= 0) return;
+	for (int i = 0; i < fx->frames; ++i)
+		wi->qcFlashFrames[i] = trap_R_RegisterShader(va("gfx/qcshot/%s%02d", fx->name, i));
+	for (int i = 0; i < fx->impactFrames; ++i)
+		wi->qcImpactFrames[i] = trap_R_RegisterShader(va("gfx/qcshot/%shit%02d", fx->name, i));
+}
+
+/* The server says this weapon is used on this level. */
 void CG_RegisterWeapon( int weaponNum ) {
 	weaponInfo_t	*weaponInfo;
 	gitem_t			*item, *ammo;
 	char			path[MAX_QPATH];
-	vec3_t			mins, maxs;
 	int				i;
 
 	weaponInfo = &cg_weapons[weaponNum];
@@ -689,14 +1151,8 @@ void CG_RegisterWeapon( int weaponNum ) {
 	}
 	CG_RegisterItemVisuals( item - bg_itemlist );
 
-	// load cmodel before model so filecache works
-	weaponInfo->weaponModel = trap_R_RegisterModel( item->world_model[0] );
-
-	// calc midpoint for rotation
-	trap_R_ModelBounds( weaponInfo->weaponModel, mins, maxs );
-	for ( i = 0 ; i < 3 ; i++ ) {
-		weaponInfo->weaponMidpoint[i] = mins[i] + 0.5 * ( maxs[i] - mins[i] );
-	}
+	CG_RefreshWeaponModels( weaponInfo, weaponNum );
+	CG_RegisterQCWeaponFx( weaponInfo, weaponNum );
 
 	weaponInfo->weaponIcon = trap_R_RegisterShader( item->icon );
 	weaponInfo->ammoIcon = trap_R_RegisterShader( item->icon );
@@ -707,20 +1163,13 @@ void CG_RegisterWeapon( int weaponNum ) {
 		}
 	}
 	if ( ammo->classname && ammo->world_model[0] ) {
-		weaponInfo->ammoModel = trap_R_RegisterModel( ammo->world_model[0] );
+		if ( cgs.qcMode ) {
+			CG_RegisterItemVisuals( ammo - bg_itemlist );
+			weaponInfo->ammoModel = cg_items[ammo - bg_itemlist].models[0];
+		} else {
+			weaponInfo->ammoModel = trap_R_RegisterModel( ammo->world_model[0] );
+		}
 	}
-
-	COM_StripExtension( item->world_model[0], path, sizeof(path) );
-	Q_strcat( path, sizeof(path), "_flash.md3" );
-	weaponInfo->flashModel = trap_R_RegisterModel( path );
-
-	COM_StripExtension( item->world_model[0], path, sizeof(path) );
-	Q_strcat( path, sizeof(path), "_barrel.md3" );
-	weaponInfo->barrelModel = trap_R_RegisterModel( path );
-
-	COM_StripExtension( item->world_model[0], path, sizeof(path) );
-	Q_strcat( path, sizeof(path), "_hand.md3" );
-	weaponInfo->handsModel = trap_R_RegisterModel( path );
 
 	// retail 0x10050da6: only the grapple registers its hook ("_ammo.md3"),
 	// drawn on tag_ammo of the held weapon, the world item and the leader model
@@ -728,10 +1177,6 @@ void CG_RegisterWeapon( int weaponNum ) {
 		COM_StripExtension( item->world_model[0], path, sizeof(path) );
 		Q_strcat( path, sizeof(path), "_ammo.md3" );
 		weaponInfo->attachedAmmoModel = trap_R_RegisterModel( path );
-	}
-
-	if ( !weaponInfo->handsModel ) {
-		weaponInfo->handsModel = trap_R_RegisterModel( "models/weapons2/shotgun/shotgun_hand.md3" );
 	}
 
 	weaponInfo->loopFireSound = qfalse;
@@ -902,6 +1347,7 @@ void CG_RegisterWeapon( int weaponNum ) {
 		weaponInfo->flashSound[0] = trap_S_RegisterSound( "sound/weapons/rocket/rocklf1a.wav", qfalse );
 		break;
 	}
+	CG_QCWeaponEffects( weaponNum, weaponInfo );
 }
 
 /*
@@ -911,9 +1357,65 @@ CG_RegisterItemVisuals
 The server says this item is used on this level
 =================
 */
+static const char *CG_QCAmmoBox( const gitem_t *item ) {
+	if ( !cgs.qcMode || item->giType != IT_AMMO ) return NULL;
+	switch ( BG_QCAmmoFamily( item->giTag ) ) {
+	case 1: return "bullets";
+	case 2: return "shells";
+	case 3: return "nails";
+	case 4: return "bolts";
+	}
+	switch ( item->giTag ) {
+	case WP_ROCKET_LAUNCHER: return "rockets";
+	case WP_LIGHTNING: return "lightning";
+	case WP_RAILGUN: return "slugs";
+	case WP_NUM_WEAPONS: return "pack";
+	default: return NULL;
+	}
+}
+
+/* QC world pickups. The ordinary health orbs share a view-facing bubble shader. */
+typedef struct {
+	itemType_t	type;
+	int			tag;
+	const char	*model;
+	const char	*glow;
+	float		glowRadius;
+	const char	*pedestal;
+} qcItemModel_t;
+
+static const qcItemModel_t cg_qcItemModels[] = {
+	{ IT_COOLDOWN, 0, "models/pickups/qcrip/hourglass.iqm" },
+	{ IT_HEALTH, HEALTH_TIER_MEGA, "models/pickups/qcrip/mega.iqm", NULL, 0, "models/pickups/qcrip/base.iqm" },
+	{ IT_HEALTH, HEALTH_TIER_MEDIUM, "models/pickups/qcrip/health25.iqm", "models/pickups/qc/health/bubble", 13.2f },
+	{ IT_HEALTH, HEALTH_TIER_LARGE, "models/pickups/qcrip/health50.iqm", "models/pickups/qc/health/bubble", 15.4f },
+	{ IT_HEALTH, HEALTH_TIER_SPECIAL, "models/pickups/qcrip/special.iqm" },
+	{ IT_ARMOR, ARMOR_TIER_RED, "models/pickups/qcrip/heavy.iqm", NULL, 0, "models/pickups/qcrip/base.iqm" },
+	{ IT_ARMOR, ARMOR_TIER_GREEN, "models/pickups/qcrip/light.iqm" },
+	{ IT_ARMOR, ARMOR_TIER_YELLOW, "models/pickups/qcrip/light.iqm" },
+	{ IT_ARMOR, ARMOR_TIER_SHARD, "models/pickups/qc/armor/shard.iqm" },
+	{ IT_POWERUP, PW_QUAD, "models/pickups/qcrip/quad.iqm" },
+	{ IT_POWERUP, PW_BATTLESUIT, "models/pickups/qcrip/protection.iqm" },
+};
+
+static const qcItemModel_t *CG_QCItemModel( const gitem_t *item ) {
+	int i;
+
+	if ( !cgs.qcMode ) return NULL;
+	for ( i = 0; i < (int)ARRAY_LEN( cg_qcItemModels ); i++ ) {
+		if ( cg_qcItemModels[i].type == item->giType && cg_qcItemModels[i].tag == item->giTag ) {
+			return &cg_qcItemModels[i];
+		}
+	}
+	return NULL;
+}
+
 void CG_RegisterItemVisuals( int itemNum ) {
 	itemInfo_t		*itemInfo;
 	gitem_t			*item;
+	const char		*box, *icon;
+	const qcItemModel_t	*qcModel;
+	char			qcIcon[MAX_QPATH];
 
 	if ( itemNum < 0 || itemNum >= bg_numItems ) {
 		CG_Error( "CG_RegisterItemVisuals: itemNum %d out of range [0-%d]", itemNum, bg_numItems-1 );
@@ -929,15 +1431,36 @@ void CG_RegisterItemVisuals( int itemNum ) {
 	memset( itemInfo, 0, sizeof( *itemInfo ) );
 	itemInfo->registered = qtrue;
 
-	itemInfo->models[0] = trap_R_RegisterModel( item->world_model[0] );
-
-	itemInfo->icon = trap_R_RegisterShader( item->icon );
+	box = CG_QCAmmoBox( item );
+	icon = item->icon;
+	if ( box ) {
+		itemInfo->models[0] = trap_R_RegisterModel( va( "models/pickups/qcrip/%s.iqm", box ) );
+		if ( !itemInfo->models[0] ) itemInfo->models[0] = trap_R_RegisterModel( va( "models/pickups/qc/ammo/%s.md3", box ) );
+		if ( itemInfo->models[0] ) {
+			Com_sprintf( qcIcon, sizeof(qcIcon), "icons/qc_ammo/%s", box );
+			icon = qcIcon;
+		}
+	}
+	qcModel = CG_QCItemModel( item );
+	if ( !itemInfo->models[0] && qcModel ) {
+		itemInfo->models[0] = trap_R_RegisterModel( qcModel->model );
+		itemInfo->qcModel = itemInfo->models[0] != 0;
+		if ( itemInfo->qcModel && qcModel->pedestal ) {
+			itemInfo->qcPedestal = trap_R_RegisterModel( qcModel->pedestal );
+		}
+		if ( itemInfo->qcModel && qcModel->glow ) {
+			itemInfo->qcGlow = trap_R_RegisterShader( qcModel->glow );
+			itemInfo->qcGlowRadius = qcModel->glowRadius;
+		}
+	}
+	if ( !itemInfo->models[0] ) itemInfo->models[0] = trap_R_RegisterModel( item->world_model[0] );
+	itemInfo->icon = trap_R_RegisterShader( icon );
 
 	// try to register depth-fragment shaders
 	if ( cg.clientFrame == 0 && cg.skipDFshaders ) {
 		itemInfo->icon_df = 0;
 	} else {
-		itemInfo->icon_df = trap_R_RegisterShader( va( "%s_df", item->icon ) );
+		itemInfo->icon_df = trap_R_RegisterShader( va( "%s_df", icon ) );
 	}
 
 	if ( !itemInfo->icon_df ) {
@@ -960,7 +1483,7 @@ void CG_RegisterItemVisuals( int itemNum ) {
 	//
 	if ( item->giType == IT_POWERUP || item->giType == IT_HEALTH || 
 		item->giType == IT_ARMOR || item->giType == IT_HOLDABLE ) {
-		if ( item->world_model[1] ) {
+		if ( item->world_model[1] && !itemInfo->qcModel ) {
 			itemInfo->models[1] = trap_R_RegisterModel( item->world_model[1] );
 		}
 	}
@@ -1321,6 +1844,111 @@ static float	CG_MachinegunSpinAngle( centity_t *cent ) {
 
 
 /*
+Looping weapon clips each show one full cycle of the moving parts, so a
+phase in fire-clip frames maps onto any clip as a fraction of that cycle.
+*/
+static float CG_WeaponIdleSpeed( const weaponInfo_t *wi ) {
+	if ( wi->animIdle.numFrames <= 1 || wi->animIdle.fps <= 0.0f || wi->animFire.numFrames <= 0 ) {
+		return 0.0f;
+	}
+	return wi->animIdle.fps * (float)wi->animFire.numFrames / (float)wi->animIdle.numFrames;
+}
+
+static void CG_WeaponClipFrame( refEntity_t *gun, const weaponAnimClip_t *clip, float fraction ) {
+	float pos = fraction * (float)clip->numFrames;
+	int step = (int)pos;
+	if ( step < 0 ) {
+		step = 0;
+	} else if ( step >= clip->numFrames ) {
+		step = clip->numFrames - 1;
+	}
+	gun->oldframe = clip->firstFrame + step;
+	gun->frame = clip->firstFrame + ( step + 1 ) % clip->numFrames;
+	gun->backlerp = 1.0f - ( pos - (float)step );
+}
+
+static void CG_SetWeaponAnimFrame( refEntity_t *gun, weapon_t weaponNum, playerState_t *ps, centity_t *cent, const weaponInfo_t *wi ) {
+	qboolean firing;
+	float dt, idleSpeed, targetSpeed, accel, loopLen, phase;
+	int step;
+
+	if ( !wi->hasWeaponAnims || wi->animFire.numFrames <= 1 ) {
+		return;
+	}
+	if ( cent->pe.weaponLastWeapon != (int)weaponNum ) {
+		cent->pe.weaponLastWeapon = (int)weaponNum;
+		cent->pe.weaponAnimTime = cg.time;
+		cent->pe.weaponAnimPhase = 0.0f;
+		cent->pe.weaponSpinSpeed = CG_WeaponIdleSpeed( wi );
+	}
+
+	dt = ( cg.time - cent->pe.weaponAnimTime ) * 0.001f;
+	if ( dt < 0.0f ) {
+		dt = 0.0f;
+	} else if ( dt > 0.2f ) {
+		dt = 0.2f;
+	}
+	cent->pe.weaponAnimTime = cg.time;
+
+	if ( wi->animFire.flags & 1 ) {
+		const weaponAnimClip_t *clip;
+		firing = ( ( cent->currentState.eFlags & EF_FIRING ) != 0 )
+			|| ( ps && ps->weaponstate == WEAPON_FIRING )
+			|| ( cent->muzzleFlashTime > 0 && cg.time - cent->muzzleFlashTime < 150 );
+		idleSpeed = CG_WeaponIdleSpeed( wi );
+		targetSpeed = firing ? wi->animFire.fps : idleSpeed;
+		accel = firing ? wi->animFire.fps * 6.0f : wi->animFire.fps * 2.0f;
+		if ( cent->pe.weaponSpinSpeed < targetSpeed ) {
+			cent->pe.weaponSpinSpeed += accel * dt;
+			if ( cent->pe.weaponSpinSpeed > targetSpeed ) {
+				cent->pe.weaponSpinSpeed = targetSpeed;
+			}
+		} else if ( cent->pe.weaponSpinSpeed > targetSpeed ) {
+			cent->pe.weaponSpinSpeed -= accel * dt;
+			if ( cent->pe.weaponSpinSpeed < targetSpeed ) {
+				cent->pe.weaponSpinSpeed = targetSpeed;
+			}
+		}
+		loopLen = (float)wi->animFire.numFrames;
+		cent->pe.weaponAnimPhase += cent->pe.weaponSpinSpeed * dt;
+		while ( cent->pe.weaponAnimPhase >= loopLen ) {
+			cent->pe.weaponAnimPhase -= loopLen;
+		}
+		while ( cent->pe.weaponAnimPhase < 0.0f ) {
+			cent->pe.weaponAnimPhase += loopLen;
+		}
+		// Firing shows the fire clip at once (the Gauntlet's blur disc).  After
+		// release the parts run out on the spin clip if the model has one, else
+		// on the fire clip; at idle speed the idle clip takes over.  A one-frame
+		// idle keeps the parts where the run-out stopped.
+		if ( firing ) {
+			clip = &wi->animFire;
+		} else if ( cent->pe.weaponSpinSpeed > idleSpeed + 0.01f ) {
+			clip = wi->animSpin.numFrames > 1 ? &wi->animSpin : &wi->animFire;
+		} else if ( wi->animIdle.numFrames > 1 ) {
+			clip = &wi->animIdle;
+		} else {
+			clip = &wi->animFire;
+		}
+		CG_WeaponClipFrame( gun, clip, cent->pe.weaponAnimPhase / loopLen );
+	} else if ( cent->muzzleFlashTime > 0 && cg.time >= cent->muzzleFlashTime ) {
+		phase = ( ( cg.time - cent->muzzleFlashTime ) * 0.001f ) * wi->animFire.fps;
+		if ( phase >= 0.0f && phase < (float)( wi->animFire.numFrames - 1 ) ) {
+			step = (int)phase;
+			gun->oldframe = wi->animFire.firstFrame + step;
+			gun->frame = gun->oldframe + 1;
+			gun->backlerp = 1.0f - ( phase - (float)step );
+		} else {
+			gun->frame = gun->oldframe = wi->animIdle.firstFrame;
+			gun->backlerp = 0.0f;
+		}
+	} else {
+		gun->frame = gun->oldframe = wi->animIdle.firstFrame;
+		gun->backlerp = 0.0f;
+	}
+}
+
+/*
 =============
 CG_AddPlayerWeapon
 
@@ -1331,6 +1959,7 @@ sound should only be done on the world model case.
 */
 void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent, int team ) {
 	refEntity_t	gun;
+	refEntity_t	offhand;
 	refEntity_t	barrel;
 	refEntity_t	flash;
 	vec3_t		angles;
@@ -1340,7 +1969,13 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 //	int	col;
 	const	clientInfo_t	*ci;
 
+	const int slot = cent->currentState.clientNum;
+	const qboolean dual = slot >= 0 && slot < MAX_CLIENTS && cg.afterliveDualUntil[slot] > cg.time &&
+		cent->currentState.weapon != WP_GRAPPLING_HOOK;
+	vec3_t cuffOffset = { 0, 0, 0 };
+	qhandle_t wornCuff = 0;
 	ci = &cgs.clientinfo[ cent->currentState.clientNum ];
+	if (CG_BerserkVisible(slot) && !Q_stricmp(ci->modelName,"iqm_dsw_rig")) return;
 	weaponNum = cent->currentState.weapon;
 
 	CG_RegisterWeapon( weaponNum );
@@ -1390,7 +2025,51 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 	}
 
 	CG_PositionEntityOnTag( &gun, parent, parent->hModel, "tag_weapon");
+	CG_SetWeaponAnimFrame( &gun, weaponNum, ps, cent, weapon );
+    // Fit the QC cuff around this rider's mechanical palm in the world model.
+    if ( (!ps || parent->hModel == cg.viewArmModel) && cent->currentState.weapon == WP_GAUNTLET &&
+         cent->currentState.clientNum >= 0 && cent->currentState.clientNum < MAX_CLIENTS &&
+         (!Q_stricmp(cgs.clientinfo[cent->currentState.clientNum].modelName,"iqm_anw_rig") || (!Q_stricmp(ci->modelName,"iqm_viw_rig") || !Q_stricmp(ci->modelName,"iqm_stw_rig") || !Q_stricmp(ci->modelName,"iqm_sow_rig") || !Q_stricmp(ci->modelName,"iqm_slw_rig") || !Q_stricmp(ci->modelName,"iqm_sbw_rig") || !Q_stricmp(ci->modelName,"iqm_rnw_rig") || !Q_stricmp(ci->modelName,"iqm_nyw_rig") || !Q_stricmp(ci->modelName,"iqm_kew_rig") || !Q_stricmp(ci->modelName,"iqm_gaw_rig") || !Q_stricmp(ci->modelName,"iqm_eiw_rig") || !Q_stricmp(ci->modelName,"iqm_dsw_rig") || !Q_stricmp(ci->modelName,"iqm_dkw_rig") || !Q_stricmp(ci->modelName,"iqm_clw_rig") || !Q_stricmp(ci->modelName,"iqm_atw_rig") || !Q_stricmp(cgs.clientinfo[cent->currentState.clientNum].modelName,"iqm_bjw_rig"))) &&
+         !Q_stricmp(variantCvars[VC_GAUNTLET].string,"gau") ) {
+        const qboolean athena = (!Q_stricmp(ci->modelName,"iqm_viw_rig") || !Q_stricmp(ci->modelName,"iqm_stw_rig") || !Q_stricmp(ci->modelName,"iqm_sow_rig") || !Q_stricmp(ci->modelName,"iqm_slw_rig") || !Q_stricmp(ci->modelName,"iqm_sbw_rig") || !Q_stricmp(ci->modelName,"iqm_rnw_rig") || !Q_stricmp(ci->modelName,"iqm_nyw_rig") || !Q_stricmp(ci->modelName,"iqm_kew_rig") || !Q_stricmp(ci->modelName,"iqm_gaw_rig") || !Q_stricmp(ci->modelName,"iqm_eiw_rig") || !Q_stricmp(ci->modelName,"iqm_dsw_rig") || !Q_stricmp(ci->modelName,"iqm_dkw_rig") || !Q_stricmp(ci->modelName,"iqm_clw_rig") || !Q_stricmp(ci->modelName,"iqm_atw_rig") || !Q_stricmp(cgs.clientinfo[cent->currentState.clientNum].modelName,"iqm_bjw_rig"));
+        wornCuff = weapon->wornCuffIQM ? weapon->wornCuffIQM : trap_R_RegisterModel("models/weapons/qc/gau/anarki.md3");
+        if (wornCuff) gun.hModel = wornCuff;
+        VectorSet(cuffOffset,athena ? -6.2333f : -6.4714f,athena ? -.1556f : -.2735f,athena ? -.1389f : -.25f);
+        for (int i=0;i<3;i++) VectorMA(gun.origin,cuffOffset[i],gun.axis[i],gun.origin);
 
+    }
+	if ( gun.hModel != weapon->weaponModel && gun.hModel != weapon->wornCuffIQM ) {
+		gun.frame = gun.oldframe = 0;
+		gun.backlerp = 0.0f;
+	}
+	if ( dual ) {
+		const qboolean rigDual = !Q_stricmp(ci->modelName,"iqm_bjw_rig") && (!ps || parent->hModel == cg.viewArmModel);
+		offhand = gun;
+		if ( rigDual ) {
+			CG_PositionEntityOnTag(&offhand, parent, parent->hModel, "tag_weapon2");
+			offhand.backlerp = gun.backlerp;
+			for (int i=0;i<3;i++) VectorMA(offhand.origin,cuffOffset[i],offhand.axis[i],offhand.origin);
+			if ( ps && wornCuff ) {
+				qhandle_t leftCuff = weapon->leftCuffIQM ? weapon->leftCuffIQM : trap_R_RegisterModel("models/weapons/qc/gau/bj_left.md3");
+				if ( leftCuff ) offhand.hModel = leftCuff;
+			}
+		} else {
+			const float *left = ps ? cg.refdef.viewaxis[1] : parent->axis[1];
+			vec3_t offset;
+			VectorSubtract(gun.origin, ps ? cg.refdef.vieworg : parent->origin, offset);
+			VectorMA(gun.origin, -DotProduct(offset,left) - (ps ? 7 : 9), left, gun.origin);
+			VectorMA(gun.origin, ps ? 14 : 18, left, offhand.origin);
+		}
+		if ( offhand.hModel != weapon->weaponModel && offhand.hModel != weapon->wornCuffIQM && offhand.hModel != weapon->leftCuffIQM ) {
+			offhand.frame = offhand.oldframe = 0;
+			offhand.backlerp = 0.0f;
+		}
+		CG_AddWeaponWithPowerups( &offhand, &cent->currentState );
+	}
+	if (cg_debugAnim.integer >= 3 && weapon->hasWeaponAnims) {
+		CG_Printf("WeaponIQM slot=%d view=%d cuff=%d frame=%d next=%d lerp=%.3f\n",
+		          weaponNum, ps != NULL, gun.hModel == weapon->wornCuffIQM, gun.oldframe, gun.frame, gun.backlerp);
+	}
 	CG_AddWeaponWithPowerups( &gun, &cent->currentState );
 
 	// add the spinning barrel
@@ -1409,6 +2088,11 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 		CG_PositionRotatedEntityOnTag( &barrel, &gun, weapon->weaponModel, "tag_barrel" );
 
 		CG_AddWeaponWithPowerups( &barrel, &cent->currentState );
+		if ( dual ) {
+			AnglesToAxis( angles, barrel.axis );
+			CG_PositionRotatedEntityOnTag( &barrel, &offhand, offhand.hModel, "tag_barrel" );
+			CG_AddWeaponWithPowerups( &barrel, &cent->currentState );
+		}
 	}
 
 	// retail 0x1005282d: the grapple's hook sits on tag_ammo unless the
@@ -1437,6 +2121,38 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 		nonPredictedCent = cent;
 	}
 
+	// The fire event precedes weapon rendering. Keep the latest visible receiver
+	// for each hand so the predicted shot and remote shots eject at the gun.
+	if (cgs.qcMode && slot >= 0 && slot < MAX_CLIENTS && (weaponNum == WP_SHOTGUN || weaponNum == WP_BFG)
+	    && (ps || cg.renderingThirdPerson || slot != cg.predictedPlayerState.clientNum)) {
+		for (int hand = 0; hand <= (dual ? 1 : 0); ++hand) {
+			const refEntity_t *held = hand ? &offhand : &gun;
+			for (int side = 0; side < 2; ++side) {
+				orientation_t port;
+				vec3_t *origin = &cg.shotgunEjection[slot][hand].ports[side];
+				if (weaponNum != WP_SHOTGUN || !trap_R_LerpTag(&port, held->hModel, held->oldframe, held->frame,
+				    1 - held->backlerp, side ? "ValveBiped.weapon_shellloader_r" : "ValveBiped.weapon_shellloader_l")) {
+					VectorSet(port.origin, 3.0f, side ? -0.8f : 0.8f, 0.8f);
+				}
+				VectorCopy(held->origin, *origin);
+				for (int axis = 0; axis < 3; ++axis) VectorMA(*origin, port.origin[axis], held->axis[axis], *origin);
+			}
+			cg.shotgunEjection[slot][hand].weapon = weaponNum;
+			cg.shotgunEjection[slot][hand].time = cg.time;
+		}
+	}
+	if ( dual && cg.afterliveLeftShot[slot] ) gun = offhand;
+
+	const qcWeaponFx_t *fx = &qcWeaponFx[weaponNum];
+	qboolean flipbook = cgs.qcMode && weapon->qcFlashFrames[0];
+	int flashAge = cg.time - cent->muzzleFlashTime;
+	if (cgs.qcMode && weaponNum == WP_GRENADE_LAUNCHER && cent->muzzleFlashTime > 0) {
+		int lane = flashAge >= BG_TriboltDelay(2) ? 2 : flashAge >= BG_TriboltDelay(1) ? 1 : 0;
+		flashAge -= BG_TriboltDelay(lane);
+	}
+	qboolean beamOn = weaponNum == WP_LIGHTNING && (nonPredictedCent->currentState.eFlags & EF_FIRING);
+	int flashFrame = flashAge >= 0 && flashAge < 1000 ? flashAge * 30 / 1000 : -1;
+	if (flipbook && beamOn) flashFrame = ((unsigned)cg.time * 3u / 100u) % fx->frames;
 	// add the flash
 	if ( ( weaponNum == WP_LIGHTNING || weaponNum == WP_GAUNTLET || weaponNum == WP_GRAPPLING_HOOK )
 		&& ( nonPredictedCent->currentState.eFlags & EF_FIRING ) ) 
@@ -1444,7 +2160,9 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 		// continuous flash
 	} else {
 		// impulse flash
-		if ( cg.time - cent->muzzleFlashTime > MUZZLE_FLASH_TIME && !cent->pe.railgunFlash
+		qboolean expired = flipbook ? (cent->muzzleFlashTime <= 0 || flashFrame < 0 || flashFrame >= fx->frames)
+		                            : flashAge > MUZZLE_FLASH_TIME;
+		if ( expired && !cent->pe.railgunFlash
 		&& weaponNum != WP_GRAPPLING_HOOK ) {
 			return;
 		}
@@ -1456,7 +2174,7 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 	flash.renderfx = parent->renderfx;
 
 	flash.hModel = weapon->flashModel;
-	if (!flash.hModel) {
+	if (!flash.hModel && !flipbook) {
 		return;
 	}
 	angles[YAW] = 0;
@@ -1472,11 +2190,23 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 		flash.shaderRGBA[3] = 255;
 	}
 
-	CG_PositionRotatedEntityOnTag( &flash, &gun, weapon->weaponModel, "tag_flash" );
+	CG_PositionRotatedEntityOnTag( &flash, &gun, gun.hModel, "tag_flash" );
 	// Retail 0x10052b61: the view weapon's flash needs cg_muzzleFlash and a
 	// drawn gun; other players' flashes always show.
 	if ( !ps || ( cg_muzzleFlash.integer && cg_drawGun.integer ) ) {
-		trap_R_AddRefEntityToScene( &flash );
+		if (flipbook) {
+			if ((cent->muzzleFlashTime > 0 || beamOn) && flashFrame >= 0 && flashFrame < fx->frames) {
+				flash.reType = RT_SPRITE;
+				flash.customShader = weapon->qcFlashFrames[flashFrame];
+				flash.radius = fx->radius;
+				flash.rotation = 0;
+				trap_R_AddRefEntityToScene(&flash);
+			}
+		} else {
+			trap_R_AddRefEntityToScene(&flash);
+		}
+		if ( cg_debugAnim.integer >= 3 && cgs.qcMode && weaponNum == WP_GRENADE_LAUNCHER )
+			CG_Printf( "TriBolt flash view=%d age=%d frame=%d\n", ps != NULL, cg.time - cent->muzzleFlashTime, gun.frame );
 	}
 
 	// attach muzzle origin to tag_flash for grappling hook
@@ -1536,6 +2266,18 @@ CG_AddViewWeapon
 Add the weapon, and flash for the player's view
 ==============
 */
+// Athena's regular Gauntlet bank has a one-handed attack in TORSO_ATTACK.
+// TORSO_ATTACK2 contains her left-handed hook throw in that same bank.
+static int CG_AthenaGauntletFrame( const clientInfo_t *ci, int bankOffset, int frame ) {
+	const animation_t *swing = &ci->animations[TORSO_ATTACK];
+	const animation_t *throwAnim = &ci->animations[TORSO_ATTACK2];
+	int phase = frame - bankOffset - throwAnim->firstFrame;
+	if ( phase < 0 || phase >= throwAnim->numFrames || phase >= swing->numFrames ) {
+		return frame;
+	}
+	return bankOffset + swing->firstFrame + phase;
+}
+
 void CG_AddViewWeapon( playerState_t *ps ) {
 	refEntity_t	hand;
 	centity_t	*cent;
@@ -1560,6 +2302,7 @@ void CG_AddViewWeapon( playerState_t *ps ) {
 
 
 	// allow the gun to be completely removed
+	if ( CG_WeaponScope() ) return;
 	if ( !cg_drawGun.integer ) {
 		vec3_t		origin;
 
@@ -1620,6 +2363,77 @@ void CG_AddViewWeapon( playerState_t *ps ) {
 	hand.hModel = weapon->handsModel;
 	hand.renderfx = RF_DEPTHHACK | RF_FIRST_PERSON | RF_MINLIGHT;
 
+	// Reuse the local champion's animated grip and ability poses. Anchor the
+	// idle grip to camera space, so recoil and weapon switches remain animated.
+	ci = &cgs.clientinfo[ps->clientNum];
+	if (weapon->qcGripModel && cg.viewTorsoFrame == cg.clientFrame && cg.viewTorso.hModel &&
+			ps->pm_type == PM_NORMAL && !Q_strncmp(ci->modelName,"iqm_",4)) {
+		refEntity_t arms = cg.viewTorso;
+		const qboolean hook = arms.hModel == cgs.media.athenaHookUpper;
+		if (cg.viewArmSource != arms.hModel) {
+			char path[MAX_QPATH];
+			Com_sprintf(path,sizeof(path),"models/players/%s/%s.iqm",ci->modelName,hook ? "arms_hook" : "arms");
+			cg.viewArmSource = arms.hModel;
+			cg.viewArmModel = trap_FS_FOpenFile(path,NULL,FS_READ)>0 ? trap_R_RegisterModel(path) : 0;
+		}
+		int bank = CG_QCGripBank(ps->weapon);
+		int idle = ci->animations[TORSO_STAND].firstFrame + bank*256;
+		// Camera-space grip positions (forward, left, up) for the QC weapon banks.
+		static const vec3_t gripPosition[] = {
+			{ 9, -8, -6 },       // machinegun
+			{ 12, -9, -8 },      // railgun
+			{ 18, -4, -6 },      // gauntlet cuff
+			{ 11, -8, -7 },      // heavy machinegun
+			{ 10, -9, -7 },      // shotgun
+			{ 10, -10, -7 },     // super shotgun
+			{ 11, -7, -8 },      // nailgun
+			{ 11, -7, -7 },      // super nailgun
+			{ 10, -8, -6 },      // tri-bolt
+			{ 10, -8, -7 },      // rocket launcher
+			{ 12, -7, -9 }       // lightning gun
+		};
+		const float *position = gripPosition[bank];
+		orientation_t grip;
+		const float dualWeight = !Q_stricmp(ci->modelName,"iqm_bjw_rig") ?
+			(arms.oldframe >= 11*256 ? arms.backlerp : 0) +
+			(arms.frame >= 11*256 ? 1-arms.backlerp : 0) : 0;
+		int otherIdle = dualWeight > 0 ? idle + 11*256 : idle;
+		if (cg.viewArmModel && trap_R_LerpTag(&grip,ci->torsoModel,idle,otherIdle,dualWeight,"tag_weapon")) {
+			vec3_t inverse[3];
+			for (int i=0;i<3;i++) for (int j=0;j<3;j++) inverse[i][j]=grip.axis[j][i];
+			MatrixMultiply(inverse, hand.axis, arms.axis);
+			float lateral = position[1];
+			orientation_t offhand;
+			if (dualWeight > 0 && trap_R_LerpTag(&offhand, ci->torsoModel, otherIdle, otherIdle, 1, "tag_weapon2")) {
+				vec3_t spacing;
+				VectorSubtract(offhand.origin, grip.origin, spacing);
+				lateral += dualWeight*(-0.5f * DotProduct(spacing, grip.axis[1])-lateral);
+			}
+			if (ps->weapon == WP_GAUNTLET && CG_BerserkVisible(ps->clientNum)) {
+				position = gripPosition[0];
+				lateral = position[1];
+			}
+			VectorMA(hand.origin,position[0],hand.axis[0],arms.origin);
+			VectorMA(arms.origin,lateral,hand.axis[1],arms.origin);
+			VectorMA(arms.origin,position[2],hand.axis[2],arms.origin);
+			for (int i=0;i<3;i++) VectorMA(arms.origin,-grip.origin[i],arms.axis[i],arms.origin);
+			VectorCopy(arms.origin,arms.oldorigin);
+			arms.renderfx = hand.renderfx;
+			arms.hModel = cg.viewArmModel;
+			// The hook reserves torsoTimer during wind-up, then supplies its
+			// own arm model in flight. A normal Gauntlet hit has no such lock.
+			if ( !hook && ps->weapon == WP_GAUNTLET && ps->torsoTimer == 0 &&
+					!Q_stricmp(ci->modelName,"iqm_atw_rig") ) {
+				arms.oldframe = CG_AthenaGauntletFrame(ci, bank*256, arms.oldframe);
+				arms.frame = CG_AthenaGauntletFrame(ci, bank*256, arms.frame);
+			}
+			if (hook || (ci->hasHookGripPose && (arms.frame%256==215 || arms.oldframe%256==215)))
+				CG_RecordHookHand(ps->clientNum, &arms);
+			CG_TraceSupportHand(&arms,1,ps->weapon);
+			CG_AddRefEntityWithPowerups(&arms,&cent->currentState,ci->team);
+			hand = arms;
+		}
+	}
 	// add everything onto the hand
 	CG_AddPlayerWeapon( &hand, ps, &cg.predictedPlayerEntity, ps->persistant[PERS_TEAM] );
 }
@@ -1662,6 +2476,10 @@ void CG_FireWeapon( centity_t *cent ) {
 	// mark the entity as muzzle flashing, so when it is added it will
 	// append the flash to the weapon model
 	cent->muzzleFlashTime = cg.time;
+	if ( cent->currentState.clientNum >= 0 && cent->currentState.clientNum < MAX_CLIENTS &&
+		cg.afterliveDualUntil[cent->currentState.clientNum] > cg.time ) {
+		cg.afterliveLeftShot[cent->currentState.clientNum] = !cg.afterliveLeftShot[cent->currentState.clientNum];
+	}
 
 	// lightning gun only does this this on initial press
 	if ( ent->weapon == WP_LIGHTNING ) {
@@ -1732,6 +2550,8 @@ void CG_MissileHitWall( weapon_t weapon, int clientNum, vec3_t origin, vec3_t di
 	// set defaults
 	isSprite = qfalse;
 	duration = 600;
+	if (cgs.qcMode && weapon > WP_NONE && weapon < WP_NUM_WEAPONS && qcWeaponFx[weapon].impactFrames)
+		CG_RegisterWeapon(weapon);
 
 	switch ( weapon ) {
 	default:
@@ -1793,7 +2613,7 @@ void CG_MissileHitWall( weapon_t weapon, int clientNum, vec3_t origin, vec3_t di
 		lightColor[0] = 1.0;
 		lightColor[1] = 0.75;
 		lightColor[2] = 0.0;
-		if ( cg_rocketStyle.integer == 2 ) {	// retail 0x1005404e
+		if ( cg_rocketStyle.integer == 2 && !(cgs.qcMode && cg_weapons[weapon].qcImpactFrames[0]) ) {
 			// explosion sprite animation
 			VectorMA( origin, 24, dir, sprOrg );
 			VectorScale( dir, 64, sprVel );
@@ -1885,7 +2705,21 @@ void CG_MissileHitWall( weapon_t weapon, int clientNum, vec3_t origin, vec3_t di
 	//
 	// create the explosion
 	//
-	if ( mod ) {
+	if ( cgs.qcMode && weapon > WP_NONE && weapon < WP_NUM_WEAPONS && cg_weapons[weapon].qcImpactFrames[0] ) {
+		const qcWeaponFx_t *fx = &qcWeaponFx[weapon];
+		le = CG_AllocLocalEntity();
+		le->leType = LE_EXPLOSION;
+		le->startTime = cg.time;
+		le->endTime = cg.time + (fx->impactFrames * 1000 + 29) / 30;
+		le->impactFrames = cg_weapons[weapon].qcImpactFrames;
+		le->numImpactFrames = fx->impactFrames;
+		le->refEntity.reType = RT_SPRITE;
+		le->refEntity.radius = fx->impactRadius;
+		// Keep the camera-facing quad clear of the surface at oblique hits.
+		VectorMA(origin, fx->impactRadius * 0.57f, dir, le->refEntity.origin);
+		le->light = light;
+		VectorCopy(lightColor, le->lightColor);
+	} else if ( mod ) {
 		le = CG_MakeExplosion( origin, dir, mod, shader, duration, isSprite );
 		le->light = light;
 		VectorCopy( lightColor, le->lightColor );
@@ -2028,6 +2862,22 @@ static void CG_ShotgunPattern( vec3_t origin, vec3_t origin2, int seed, int othe
 	VectorNormalize( forward );
 	PerpendicularVector( right, forward );
 	CrossProduct( forward, right, up );
+
+	// the Quake Champions rings, traced as the server's QC_ShotgunBlast
+	if ( cgs.qcMode ) {
+		vec3_t start;
+		BG_QCShotgunAxes( forward, right, up );	// the same upright axes as the server
+		for ( i = 0; i < QC_SHOTGUN_PELLETS; i++ ) {
+			BG_QCShotgunOffset( i, &across, &along );
+			for ( j = 0; j < 3; j++ ) {
+				start[j] = origin[j] + ( right[j] * across + up[j] * along ) * QC_SHOTGUN_NEAR_SPREAD;
+				end[j] = origin[j] + forward[j] * QC_SHOTGUN_RANGE
+					+ ( right[j] * across + up[j] * along ) * ( QC_SHOTGUN_SPREAD * QC_SHOTGUN_RANGE / 8192.0f );
+			}
+			CG_ShotgunPellet( start, end, otherEntNum );
+		}
+		return;
+	}
 	for ( j = 0; j < 3; j++ ) {
 		base[j] = forward[j] * 131072.0;
 	}

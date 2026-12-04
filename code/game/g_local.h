@@ -131,6 +131,7 @@ struct gentity_s {
 	gentity_t	*nextTrain;
 	gentity_t	*prevTrain;
 	vec3_t		pos1, pos2;
+	int hookLandingPhase;
 
 	char		*message;
 
@@ -171,6 +172,7 @@ struct gentity_s {
 	int			methodOfDeath;
 	int			splashMethodOfDeath;
 	int			damageFactor;		// quad multiplier a rocket carries for its splash (retail +0x32c)
+	qboolean afterliveTotemArmed;
 	int			bounceCount;		// wall bounces a nail has made (retail +0x36c, g_nailbounce)
 
 	int			count;
@@ -277,6 +279,20 @@ typedef struct {
 #define MAX_NETNAME			40 // retail qagamex86 0x1003a771: 39 bytes plus NUL
 #define	MAX_VOTE_COUNT		3
 
+// Each class may compose its own moveset from the protocol 91 movement flags.
+#define AL_MOVE_VQ3   PMF_AFTERLIVE_VQ3
+#define AL_MOVE_PRO   (PMF_AIR_CONTROL | PMF_DOUBLE_JUMP)
+#define AL_MOVE_SLIDE PMF_CROUCH_SLIDE
+
+typedef struct {
+	const char *model;
+	int health, armor, speed;
+	int movementFlags;
+	const char *movementName;
+	enum { AL_PASSIVE_NONE, AL_PASSIVE_SELF_DAMAGE, AL_PASSIVE_GRASSHOPPER, AL_PASSIVE_ACID_IMMUNE, AL_PASSIVE_STOCKPILE, AL_PASSIVE_FORGED_SKIN, AL_PASSIVE_HOVERBOARD, AL_PASSIVE_RAMP_JUMP, AL_PASSIVE_CHANNELING, AL_PASSIVE_DOUBLE_JUMP } passive;
+	enum { AL_ACTIVE_NONE, AL_ACTIVE_ORB, AL_ACTIVE_RECON, AL_ACTIVE_ACID, AL_ACTIVE_GRENADES, AL_ACTIVE_GHOST, AL_ACTIVE_TRAIL, AL_ACTIVE_RUSH, AL_ACTIVE_FLAME, AL_ACTIVE_INJECTION, AL_ACTIVE_HOOK, AL_ACTIVE_TOTEM, AL_ACTIVE_BERSERK, AL_ACTIVE_DUAL, AL_ACTIVE_TURRET, AL_ACTIVE_BARRIER, AL_ACTIVE_PEEKER } active;
+} afterliveClass_t;
+
 // client data that stays across multiple respawns, but is cleared
 // on each level change or team change at ClientBegin()
 typedef struct {
@@ -316,6 +332,14 @@ typedef struct {
 	// acknowledged this level's handshake.
 	unsigned	fnqlExtensions;
 	qboolean	fnqlExtConfirmed;
+	afterliveClassId_t afterliveClass; // locked for the current life
+	int peekerReadyTime; // Peeker's cooldown persists across respawns.
+	int afterliveInjectBonus; // Anarki's Injection, kept through death
+	// Quake Champions modes (g_qc.c): the champion shown and played for
+	// this life, and whether g_qcChampionLock has fixed it for the match
+	afterliveClassId_t qcChampion;
+	qboolean qcChampionLocked;
+	char qcModel[MAX_QPATH];
 } clientPersistant_t;
 
 // One controlled item's pickups (retail gclient +0x81c onwards): those that
@@ -496,6 +520,48 @@ struct gclient_s {
 	int			historyHead;
 	int			frameOffset;
 	int			lastUpdateFrame;
+	gentity_t *afterliveOrb;
+	int afterliveAbilityReadyTime;
+	qboolean afterliveHudSent;
+	qboolean warpathPathSent;				// Warpath loop and entity numbers sent (g_warpath.c)
+	int warpathDemonUntil, warpathShieldUntil;	// Demon Rune carrier
+	afterliveClassId_t afterliveHudClass;
+	int afterliveHudReadyTime, afterliveHudCharges;
+	int afterliveAcidRemaining, afterliveAcidNext;
+	int afterliveAcidPulseUntil[MAX_CLIENTS];
+	int afterliveSightNext;
+	int afterliveReconUntil;
+	int afterliveGrenadesSpent;
+	int afterliveGrenadeFireTime;
+	int afterlivePeekerNum;
+	int afterlivePeekerNextShot;
+	int afterliveGhostUntil;
+	qboolean afterliveGhostBlockedDamage;
+	int afterliveForwardMsec;
+	int afterliveImpactNext[MAX_CLIENTS];
+	int afterliveSentryThreat; // entity number of the last sentry to fire on this client
+	int afterliveTrailUntil;
+	int afterliveTrailNextPoint;
+	int afterliveTrailDetonateUntil;
+	int afterliveTrailHitTime;
+	qboolean afterliveSlideActive;
+	vec3_t afterliveTrailLastPoint;
+	gentity_t *afterliveFlames[AFTERLIVE_FLAME_COUNT];
+	int afterliveFlameLaunchAt;
+	int afterliveBurnUntil, afterliveBurnNextTick, afterliveBurnSent;
+	int afterliveBurnOwner, afterliveBurnOwnerTime;
+	int afterliveTemperRemainder;
+	int afterliveInjectUntil;
+	int afterliveDualUntil;
+	int barrierUntil, drillUntil, drillNext, barrierOpenUntil;
+	int dodgeButtons, dodgeTapped[4], dodgeReady, dodgeSpent, dodgeNextCharge;
+	gentity_t *afterliveHook;
+	int afterliveHooksSpent, afterliveHookThrowAt;
+	int afterliveBerserkUntil, afterliveBerserkWeapons, berserkNextPunch;
+	int qcAbilityLoopMode, qcAbilityLoopIndex;
+	qboolean berserkRight;
+	int triboltStart, triboltNext;
+	float triboltDamageScale;
 
 };
 
@@ -714,6 +780,7 @@ void UseHoldableItem( gentity_t *ent );
 void PrecacheItem (gitem_t *it);
 gentity_t *Drop_Item( gentity_t *ent, gitem_t *item, float angle );
 gentity_t *LaunchItem( gitem_t *item, vec3_t origin, vec3_t velocity );
+void G_DropStroyentCell( gentity_t *victim, gentity_t *killer );
 void G_DropDamagedHealth( gentity_t *victim, gentity_t *attacker, int damage );
 qboolean G_LightningDischarge( gentity_t *attacker, vec3_t origin, float damage, float radius );
 void SetRespawn (gentity_t *ent, float delay);
@@ -751,6 +818,8 @@ void	G_FreeEntity( gentity_t *e );
 qboolean	G_EntitiesFree( void );
 
 void	G_TouchTriggers (gentity_t *ent);
+void	InitTrigger( gentity_t *self );
+void	SP_team_dom_point( gentity_t *point );
 void	G_TouchSolids (gentity_t *ent);
 
 float	*tv (float x, float y, float z);
@@ -799,6 +868,93 @@ void TossClientCubes( gentity_t *self );
 #endif
 
 //
+// g_afterlive_orb.c
+void G_AfterliveAbilityCommand( gentity_t *ent, qboolean statusOnly );
+void G_RunAfterliveOrb( gentity_t *orb );
+void G_FreeAfterliveOrb( gentity_t *orb );
+void G_AfterliveReconCommand( gentity_t *ent, qboolean statusOnly );
+void G_UpdateAfterliveRecon( gentity_t *ent );
+
+// g_warpath.c
+qboolean G_WarpathActive( void );
+void G_InitWarpath( void );
+void G_RunWarpath( void );
+int G_WarpathScaleDamage( gentity_t *targ, gentity_t *attacker, int damage );
+void G_WarpathPlayerDied( gentity_t *self, gentity_t *attacker );
+void G_WarpathPlayerSpawned( gentity_t *ent );
+void G_WarpathClientLeft( gentity_t *ent );
+qboolean G_WarpathCommand( gentity_t *ent, const char *cmd );
+gentity_t *G_SpawnMovingDomPoint( const vec3_t origin, int radius );
+qboolean G_AfterliveReconReveals( int viewerNum, int targetNum );
+void G_AfterliveAcidCommand( gentity_t *ent, qboolean statusOnly );
+void G_UpdateAfterliveAcid( gentity_t *ent );
+void G_ExpireAfterliveAcid( gentity_t *acid );
+void G_RunAfterliveAcidPool( gentity_t *acid );
+void G_AfterliveAcidImpact( gentity_t *acid, const trace_t *trace );
+void G_AfterliveGrenadeCommand( gentity_t *ent, qboolean statusOnly );
+void G_RefreshAfterliveGrenades( gentity_t *ent );
+void G_AfterliveStockpile( gentity_t *ent );
+void G_AfterliveGhostCommand( gentity_t *ent, qboolean statusOnly );
+qboolean G_AfterliveGhostActive( const gentity_t *ent );
+qboolean G_AfterliveGhostBlocksDamage( gentity_t *ent, int mod );
+void G_UpdateAfterliveGhost( gentity_t *ent, qboolean attacking );
+void G_PeekerCommand( gentity_t *ent, qboolean status );
+void G_EndPeeker( gentity_t *ent );
+void G_StartPeekerCooldown( gentity_t *owner );
+qboolean G_PeekerBlocksDamage( const gentity_t *target, gentity_t *attacker );
+void G_PilotPeeker( gentity_t *ent, usercmd_t *cmd, int msec );
+void G_EndAfterliveGhost( gentity_t *ent );
+void G_AfterliveTrailCommand( gentity_t *ent, qboolean statusOnly );
+void G_AfterliveRushCommand( gentity_t *ent, qboolean statusOnly );
+void G_AfterliveHeavyImpact( gentity_t *ent, gentity_t *target, const vec3_t velocity, qboolean rushing );
+void G_UpdateAfterliveTrail( gentity_t *ent );
+void G_RunAfterliveTrailPoint( gentity_t *point );
+void G_AfterliveFlameCommand( gentity_t *ent, qboolean statusOnly );
+void G_UpdateAfterliveFlame( gentity_t *ent );
+void G_ResetAfterliveFlame( gentity_t *ent );
+void G_RunAfterliveFlame( gentity_t *ball );
+void G_ExpireAfterliveFlame( gentity_t *ball );
+void G_RunAfterliveFire( gentity_t *fire );
+void G_AfterliveCharring( gentity_t *target, gentity_t *attacker, int mod );
+void G_AfterliveExtinguish( gentity_t *ent );
+qboolean G_AfterliveFireBlocksDamage( const gentity_t *targ, int mod );
+void G_AfterliveInjectCommand( gentity_t *ent, qboolean statusOnly );
+void G_AfterliveInjectSpeed( gentity_t *ent );
+void G_AfterliveDualCommand( gentity_t *ent, qboolean statusOnly );
+qboolean G_IsHostileSentry( gentity_t *sentry, gentity_t *viewer );
+void G_AfterliveTurretCommand( gentity_t *ent, qboolean statusOnly );
+void G_AfterliveSalvage( gentity_t *ent, int armorTier );
+qboolean G_AfterliveTurretProtected( const gentity_t *ent, const gentity_t *attacker );
+void G_ShotTrace( trace_t *trace, const vec3_t start, const vec3_t mins, const vec3_t maxs,
+	const vec3_t end, int pass, int mask, const gentity_t *shooter, qboolean capsule );
+void G_ClutchCommand( gentity_t *ent, qboolean statusOnly );
+void G_ClutchMove( gentity_t *ent, usercmd_t *cmd );
+void G_ResetClutch( gentity_t *ent );
+qboolean G_ClutchBlocks( gentity_t *ent, const gentity_t *attacker, const vec3_t dir, int flags, int mod );
+void G_ResetAfterliveDual( gentity_t *ent );
+void G_AfterliveBlockRegen( gentity_t *ent );
+void G_ResetAfterliveInject( gentity_t *ent );
+int G_AfterliveHealthBonus( const gentity_t *ent );
+void G_AfterliveHookCommand( gentity_t *ent, qboolean statusOnly );
+void G_UpdateAfterliveHook( gentity_t *ent );
+void G_RefreshAfterliveHooks( gentity_t *ent );
+void G_ResetAfterliveHook( gentity_t *ent );
+void G_RunAfterliveHook( gentity_t *hook );
+void G_FreeAfterliveHook( gentity_t *hook );
+void G_AfterliveTotemCommand( gentity_t *ent, qboolean statusOnly );
+qboolean G_IsSettledTotem( const gentity_t *ent );
+void G_RunAfterliveTotem( gentity_t *totem );
+void G_RunAfterliveTotemFlight( gentity_t *totem );
+void G_ExpireAfterliveTotem( gentity_t *totem );
+qboolean G_AfterliveTotemBlocksDamage( const gentity_t *targ, const gentity_t *attacker );
+void G_AfterliveChanneling( gentity_t *ent, qboolean mega );
+void G_AfterliveBerserkCommand( gentity_t *ent, qboolean statusOnly );
+void G_AfterliveBerserkFrame( gentity_t *ent );
+void G_ResetAfterliveBerserk( gentity_t *ent );
+qboolean G_AfterliveBerserkActive( const gentity_t *ent );
+int G_AfterliveBerserkDamage( gentity_t *targ, gentity_t *attacker, int damage, int mod );
+void G_AfterliveBloodPunch( gentity_t *victim, gentity_t *attacker, int mod );
+
 // g_missile.c
 //
 void G_RunMissile( gentity_t *ent );
@@ -831,6 +987,7 @@ void trigger_teleporter_touch (gentity_t *self, gentity_t *other, trace_t *trace
 // g_misc.c
 //
 void TeleportPlayer( gentity_t *player, vec3_t origin, vec3_t angles );
+void G_TeleportWithEffect( gentity_t *player, vec3_t origin, vec3_t angles, int marker );
 #ifdef MISSIONPACK
 void DropPortalSource( gentity_t *ent );
 void DropPortalDestination( gentity_t *ent );
@@ -929,6 +1086,31 @@ qboolean G_IsRoundBasedGametype( int gametype );
 void G_ClearVote( void );
 void G_CountMapVotes( void );
 void InitBodyQue (void);
+const afterliveClass_t *G_AfterliveClass( const gentity_t *ent );
+void G_AfterliveClassInfo( gentity_t *ent );
+
+// g_qc.c -- Quake Champions modes
+void G_QCAbilitySound( const gentity_t *source, const char *cue );
+int G_QCLoopIndex( const char *cue );
+int G_QCPlayerLoop( gentity_t *ent );
+afterliveClassId_t G_QCClassForModel( const char *model );
+void G_QCSpawnChampion( gentity_t *ent, const char *userinfo );
+void G_QCDisplayModel( const gclient_t *client, char *model, int modelSize, char *headModel, int headSize );
+void G_QCPlayerDied( gentity_t *self );
+qboolean G_QCSpawnFiltered( void );
+void G_QCFinishItemSpawns( void );
+void G_QCLoadItemFile( void );
+void G_QCSpawnItemFile( void );
+char *G_AddSpawnVarToken( const char *string );
+void G_SpawnGEntityFromSpawnVars( void );
+void G_QCApplyStacks( gentity_t *ent );
+int G_QCHourglassMissingCharges( gentity_t *other );
+int G_QCPickupHourglass( gentity_t *ent, gentity_t *other, int missing );
+const char *G_QCSpawnClassname( const char *classname );
+int G_QCAmmoWeapon( const playerState_t *ps, int weapon );
+
+gentity_t *fire_qc_nail( gentity_t *self, vec3_t start, vec3_t dir );
+gentity_t *fire_qc_bolt( gentity_t *self, vec3_t start, vec3_t dir );
 void ClientSpawn( gentity_t *ent );
 void player_die (gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int damage, int mod);
 void AddScore( gentity_t *ent, vec3_t origin, int score );
@@ -951,7 +1133,8 @@ qboolean G_FilterPacket (char *from);
 //
 // g_weapon.c
 //
-void FireWeapon( gentity_t *ent );
+void G_RunTriboltBurst( gentity_t *ent );
+void FireWeapon( gentity_t *ent, qboolean hmgZoom );
 #ifdef MISSIONPACK
 void G_StartKamikaze( gentity_t *ent );
 #endif
@@ -1006,6 +1189,8 @@ qboolean OnSameTeam( gentity_t *ent1, gentity_t *ent2 );
 void Team_CheckDroppedItem( gentity_t *dropped );
 qboolean CheckObeliskAttack( gentity_t *obelisk, gentity_t *attacker );
 void G_RunDomination( void );
+void G_DominationEnsurePoints( void );
+void G_DominationPlayerDied( gentity_t *self, gentity_t *attacker );
 gentity_t *G_DominationSpawn( gentity_t *player, vec3_t origin, vec3_t angles );
 void G_DominationDefense( gentity_t *attacker, gentity_t *victim );
 void Team_ResetFlags( void );

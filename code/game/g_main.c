@@ -343,6 +343,16 @@ void G_RegisterCvars( void ) {
 	for ( i = 0, cv = gameCvarTable ; i < ARRAY_LEN( gameCvarTable ) ; i++, cv++ ) {
 		trap_Cvar_Register( cv->vmCvar, cv->cvarName,
 			cv->defaultString, cv->cvarFlags );
+		if ( cv->vmCvar == &g_qcMode || cv->vmCvar == &g_warpath || cv->vmCvar == &g_afterliveClasses ) {
+			// Clients need active modes before loading media. The engine retains
+			// added flags across maps and omits empty values from serverinfo.
+			if ( cv->vmCvar->integer && !( cv->vmCvar->flags & CVAR_SERVERINFO ) ) {
+				trap_Cvar_Register( cv->vmCvar, cv->cvarName, cv->defaultString, cv->cvarFlags | CVAR_SERVERINFO );
+			} else if ( !cv->vmCvar->integer && ( cv->vmCvar->flags & CVAR_SERVERINFO ) && cv->vmCvar->string[0] ) {
+				trap_Cvar_Set( cv->cvarName, "" );
+				trap_Cvar_Update( cv->vmCvar );
+			}
+		}
 		if ( cv->vmCvar )
 			cv->modificationCount = cv->vmCvar->modificationCount;
 
@@ -400,7 +410,7 @@ static void G_UpdateCvars( void ) {
 						gclient_t *client = &level.clients[slot];
 						if ( client->pers.connected != CON_CONNECTED || client->ps.pm_type != PM_NORMAL ) continue;
 						for ( weapon = WP_GAUNTLET; weapon < WP_NUM_WEAPONS; ++weapon )
-							client->ps.ammo[weapon] = g_infiniteAmmo.integer ? -1 : bg_weaponMaxAmmo[weapon];
+							client->ps.ammo[weapon] = g_infiniteAmmo.integer ? -1 : BG_WeaponMaxAmmo( weapon );
 					}
 				}
 
@@ -543,6 +553,7 @@ static void G_InitGame( int levelTime, int randomSeed, int restart ) {
 	srand( randomSeed );
 
 	G_RegisterCvars();
+	BG_SetQCMode( g_qcMode.integer );
 	G_UpdateSettingsConfigstrings();
 
 	G_ProcessIPBans();
@@ -654,6 +665,7 @@ static void G_InitGame( int levelTime, int randomSeed, int restart ) {
 		neutralObelisk = NULL;
 	}
 	G_SpawnEntitiesFromString();
+	G_QCFinishItemSpawns();	// QC modes: Heavy Armor, powerups and HMG per map
 
 	// general initialization
 	G_FindTeams();
@@ -668,6 +680,7 @@ static void G_InitGame( int levelTime, int randomSeed, int restart ) {
 	G_UpdateTimeoutConfigstrings();
 
 	G_LocateSpawnSpots();
+	G_DominationEnsurePoints();
 
 	// retail finds the intermission view at init, drawing its target pick
 	// before the first frame (qagamex86 0x10054f00); the cached spawn spots
@@ -708,6 +721,7 @@ static void G_InitGame( int levelTime, int randomSeed, int restart ) {
 	}
 	G_CheckQuadHog(); // retail 0x100555ba, before runes
 	G_InitRunes(); // retail qagamex86 0x100555c1, after the map's other setup
+	G_InitWarpath(); // AfterLive Warpath, after the bot navigation loaded
 }
 
 
@@ -2977,6 +2991,9 @@ static void G_RunFrame( int levelTime ) {
 		// a timeout holds every entity: thinks, events and the flight of
 		// missiles and movers wait (retail qagamex86 0x100596a5)
 		if ( level.timeoutStartTime ) {
+			if ( ent->s.eType == ET_GENERAL && ent->s.generic1 == AFTERLIVE_PILOTED_PEEKER ) {
+				ent->s.time += level.msec;
+			}
 			if ( ent->s.eType == ET_MISSILE || ent->s.eType == ET_MOVER ) {
 				ent->s.pos.trTime += level.msec;
 			}
@@ -3083,6 +3100,7 @@ static void G_RunFrame( int levelTime ) {
 	G_CheckAutoShuffle();
 	G_RunRounds();
 	G_RunDomination();
+	G_RunWarpath();	// moves the Warpath point and rune for the next frame
 	G_CheckQuadHog(); // retail 0x10059a0c, after entity simulation
 
 	// a capture the flag flag nobody holds goes home (retail qagamex86

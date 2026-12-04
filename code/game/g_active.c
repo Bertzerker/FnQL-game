@@ -2,6 +2,7 @@
 //
 
 #include "g_local.h"
+#include "bg_fnql_ext.h"
 #include <limits.h>
 
 
@@ -156,6 +157,7 @@ G_SetClientSound
 ===============
 */
 void G_SetClientSound( gentity_t *ent ) {
+	int abilityLoop = G_QCPlayerLoop(ent);
 #ifdef MISSIONPACK
 	if( ent->s.eFlags & EF_TICKING ) {
 		ent->client->ps.loopSound = G_SoundIndex( "sound/weapons/proxmine/wstbtick.wav");
@@ -165,7 +167,7 @@ void G_SetClientSound( gentity_t *ent ) {
 	if (ent->waterlevel && (ent->watertype&(CONTENTS_LAVA|CONTENTS_SLIME)) ) {
 		ent->client->ps.loopSound = level.snd_fry;
 	} else {
-		ent->client->ps.loopSound = 0;
+		ent->client->ps.loopSound = abilityLoop;
 	}
 }
 
@@ -178,7 +180,7 @@ void G_SetClientSound( gentity_t *ent ) {
 ClientImpacts
 ==============
 */
-void ClientImpacts( gentity_t *ent, pmove_t *pm ) {
+static void ClientImpacts( gentity_t *ent, pmove_t *pm, const vec3_t incomingVelocity ) {
 	int		i, j;
 	trace_t	trace;
 	gentity_t	*other;
@@ -194,6 +196,9 @@ void ClientImpacts( gentity_t *ent, pmove_t *pm ) {
 			continue;	// duplicated
 		}
 		other = &g_entities[ pm->touchents[i] ];
+		if ( ent->client->pers.afterliveClass == AL_CLASS_SCALEBEARER && other->client ) {
+			G_AfterliveHeavyImpact( ent, other, incomingVelocity, pm->afterliveRushing );
+		}
 
 		if ( ( ent->r.svFlags & SVF_BOT ) && ( ent->touch ) ) {
 			ent->touch( ent, other, &trace );
@@ -466,6 +471,7 @@ void ClientTimerActions( gentity_t *ent, int msec ) {
 
 	while ( client->timeResidual >= 1000 ) {
 		client->timeResidual -= 1000;
+		if ( client->pers.afterliveClass == AL_CLASS_BJ ) G_AfterliveBlockRegen( ent );
 
 		// team item control: the seconds each powerup and a flag is held
 		// (retail qagamex86 0x10034416)
@@ -529,7 +535,9 @@ void ClientTimerActions( gentity_t *ent, int msec ) {
 
 		// Scout has its own faster decay below. Retail 0x100346b6 also
 		// distinguishes tiered armor and Clan Arena's armor countdown.
-		if ( client->ps.stats[STAT_ARMOR] > client->ps.stats[STAT_MAX_HEALTH]
+		// QC modes count down to the champion's maximum armor instead
+		if ( client->ps.stats[STAT_ARMOR] > ( g_qcMode.integer ? client->ps.stats[STAT_ARMOR_TIER]
+				: client->ps.stats[STAT_MAX_HEALTH] )
 			&& ( g_gametype.integer == GT_CLAN_ARENA ? armor_tiered.integer
 				: !armor_tiered.integer && client->ps.stats[STAT_PERSISTANT_POWERUP] != PP_SCOUT ) ) {
 			client->ps.stats[STAT_ARMOR]--;
@@ -602,7 +610,7 @@ Events will be passed on to the clients for presentation,
 but any server game effects are handled here
 ================
 */
-void ClientEvents( gentity_t *ent, int oldEventSequence ) {
+static void ClientEvents( gentity_t *ent, int oldEventSequence, qboolean hmgZoom ) {
 	int		i, j;
 	int		event;
 	gclient_t *client;
@@ -639,7 +647,7 @@ void ClientEvents( gentity_t *ent, int oldEventSequence ) {
 			break;
 
 		case EV_FIRE_WEAPON:
-			FireWeapon( ent );
+			FireWeapon( ent, hmgZoom );
 			break;
 
 		case EV_USE_ITEM1:		// teleporter
@@ -785,6 +793,11 @@ void SendPendingPredictableEvents( playerState_t *ps ) {
 	int event, seq;
 	int extEvent, number;
 
+	if ( G_AfterliveGhostActive( &g_entities[ps->clientNum] ) ) {
+		ps->entityEventSequence = ps->eventSequence;
+		return;
+	}
+
 	// if there are still events pending
 	if ( ps->entityEventSequence < ps->eventSequence ) {
 		// create a temporary entity for this event which is sent to everyone
@@ -822,9 +835,12 @@ once for each server frame, which makes for smooth demo recording.
 ==============
 */
 void ClientThink_real( gentity_t *ent ) {
+	usercmd_t bodyCmd;
 	gclient_t	*client;
 	pmove_t		pm;
 	int			oldEventSequence;
+	vec3_t incomingVelocity;
+	int			oldDoubleJumped;
 	int			msec;
 	usercmd_t	*ucmd;
 
@@ -836,6 +852,10 @@ void ClientThink_real( gentity_t *ent ) {
 	}
 	// mark the time, so the connection sprite can be removed
 	ucmd = &client->pers.cmd;
+
+	if ( client->afterliveGhostUntil ) {
+		G_UpdateAfterliveGhost( ent, (ucmd->buttons & BUTTON_ATTACK) != 0 );
+	}
 
 	// sanity check the command time to prevent speedup cheating
 	if ( ucmd->serverTime > level.time + 200 ) {
@@ -949,10 +969,40 @@ void ClientThink_real( gentity_t *ent ) {
 		client->ps.pm_type = g_gametype.integer == GT_ATTACK_DEFEND && level.roundState == 1 ? PM_FREEZE : PM_NORMAL;
 	}
 
+	if ( client->afterlivePeekerNum ) {
+		if ( client->ps.pm_type == PM_NORMAL && g_afterliveClasses.integer ) {
+			bodyCmd = *ucmd;
+			G_PilotPeeker( ent, &bodyCmd, msec );
+			ucmd = &bodyCmd;
+		} else {
+			G_EndPeeker( ent );
+		}
+	}
+
 	client->ps.gravity = g_gravity.value;
 
 	// set speed
-	client->ps.speed = g_speed.value;
+	{
+		const afterliveClass_t *cls = G_AfterliveClass( ent );
+		client->ps.speed = cls ? cls->speed : g_speed.value;
+		if ( cls && cls->active == AL_ACTIVE_RUSH ) {
+			if ( client->ps.pm_type == PM_NORMAL && ucmd->forwardmove > 64 &&
+				!ucmd->rightmove && client->ps.groundEntityNum != ENTITYNUM_NONE &&
+				!(ucmd->buttons & BUTTON_WALKING) && ucmd->upmove >= 0 ) {
+				client->afterliveForwardMsec = (int)Com_Clamp( 0, 1500, client->afterliveForwardMsec + msec );
+				client->ps.speed += client->afterliveForwardMsec / 10;
+			} else {
+				client->afterliveForwardMsec = 0;
+			}
+		}
+	}
+
+	if ( client->afterliveInjectUntil ) {
+		G_AfterliveInjectSpeed( ent );
+	}
+	if ( client->afterliveBerserkUntil ) {
+		G_AfterliveBerserkFrame( ent );
+	}
 
 	// Retail 0x10034ee5: Haste takes precedence over Scout's 1.25 scale.
 	if ( client->ps.powerups[PW_HASTE] ) {
@@ -974,12 +1024,6 @@ void ClientThink_real( gentity_t *ent ) {
 
 	memset (&pm, 0, sizeof(pm));
 
-	// check for the hit-scan gauntlet, don't let the action
-	// go through as an attack unless it actually hits something
-	if ( client->ps.weapon == WP_GAUNTLET && !( ucmd->buttons & BUTTON_TALK ) &&
-		( ucmd->buttons & BUTTON_ATTACK ) && client->ps.weaponTime <= 0 ) {
-		pm.gauntletHit = CheckGauntletAttack( ent );
-	}
 
 	if ( ent->flags & FL_FORCE_GESTURE ) {
 		ent->flags &= ~FL_FORCE_GESTURE;
@@ -1015,6 +1059,31 @@ void ClientThink_real( gentity_t *ent ) {
 
 	pm.ps = &client->ps;
 	pm.cmd = *ucmd;
+	if ( g_qcMode.integer && !(client->pers.fnqlExtConfirmed && (client->pers.fnqlExtensions & FNQL_EXT_HMG_ZOOM)) ) {
+		pm.cmd.weaponPrimary &= ~QC_CMD_HMG_ZOOM;
+	}
+	if ( client->pers.afterliveClass == AL_CLASS_CLUTCH ) G_ClutchMove( ent, &pm.cmd );
+	VectorCopy( client->ps.velocity, incomingVelocity );
+	if ( client->pers.afterliveClass == AL_CLASS_SCALEBEARER ) {
+		BG_AfterliveRushMove( &pm, client->afterliveAbilityReadyTime );
+	}
+	// check for the hit-scan gauntlet, don't let the action
+	// go through as an attack unless it actually hits something
+	if ( client->ps.weapon == WP_GAUNTLET && !( pm.cmd.buttons & BUTTON_TALK ) &&
+		( pm.cmd.buttons & BUTTON_ATTACK ) && client->ps.weaponTime <= 0 ) {
+		if (!G_AfterliveBerserkActive(ent)) {
+            pm.gauntletHit = CheckGauntletAttack(ent);
+        } else if (level.time >= client->berserkNextPunch &&
+                   client->ps.weaponstate != WEAPON_RAISING && client->ps.weaponstate != WEAPON_DROPPING &&
+                   !(client->ps.pm_flags & (PMF_ATTACK_LOCKOUT | PMF_WEAPON_RESET))) {
+            G_FnQLExtBroadcast(FNQL_EXT_AFTERLIVE, va("afterlive_fist_%s %i %i",
+                client->berserkRight ? "right" : "left", ent->s.number, level.time));
+            client->berserkRight = !client->berserkRight;
+            client->berserkNextPunch = level.time + 400;
+            pm.gauntletHit = CheckGauntletAttack(ent);
+        }
+	}
+
 	if ( pm.ps->pm_type == PM_DEAD ) {
 		pm.tracemask = MASK_PLAYERSOLID & ~CONTENTS_BODY;
 	}
@@ -1024,17 +1093,22 @@ void ClientThink_real( gentity_t *ent ) {
 	else {
 		pm.tracemask = MASK_PLAYERSOLID;
 	}
+	if ( G_AfterliveGhostActive( ent ) ) {
+		pm.tracemask &= ~CONTENTS_BODY;
+	}
 	pm.trace = trap_Trace;
 	pm.pointcontents = trap_PointContents;
 	pm.debugLevel = g_debugMove.integer;
 
 	pm.settings = &level.pmoveSettings;
 	// Retail 0x10035190: latching a player quarters the owner's pull.
+	pm.afterliveDualUntil = client->afterliveDualUntil;
 	pm.grappleSlow = client->hook && client->hook->enemy && client->hook->enemy->client;
 	// Retail 0x1003517e: dmflags bit 32 suppresses surface footsteps.
 	pm.noFootsteps = (g_dmflags.integer & DF_NO_FOOTSTEPS) != 0;
 
 	VectorCopy( client->ps.origin, client->oldOrigin );
+	oldDoubleJumped = client->ps.doubleJumped;
 
 #ifdef MISSIONPACK
 		if (level.intermissionQueued != 0 && g_singlePlayer.integer) {
@@ -1055,11 +1129,24 @@ void ClientThink_real( gentity_t *ent ) {
 #endif
 
 	// save results of pmove
+	if ( client->pers.afterliveClass == AL_CLASS_SLASH ) {
+		const qboolean sliding = client->ps.groundEntityNum != ENTITYNUM_NONE
+			&& (client->ps.pm_flags & PMF_DUCKED) && client->ps.crouchSlideTime > 0;
+		if ( sliding && !client->afterliveSlideActive ) {
+			G_LogPrintf( "AfterliveTrail: %i slide\n", ent->s.number );
+		}
+		client->afterliveSlideActive = sliding;
+	}
+	if ( !oldDoubleJumped && client->ps.doubleJumped
+		&& (client->ps.pm_flags & PMF_AFTERLIVE_WALLJUMP) == PMF_AFTERLIVE_WALLJUMP ) {
+		G_LogPrintf( "AfterliveGhost: %i wall_jump\n", ent->s.number );
+	}
 	if ( client->ps.eventSequence != oldEventSequence ) {
 		ent->eventTime = level.time;
 	}
 
 	BG_PlayerStateToEntityState( &client->ps, &ent->s, qtrue );
+	if ( client->afterlivePeekerNum ) ent->s.powerups |= 1 << PW_INVIS;
 
 	SendPendingPredictableEvents( &client->ps );
 
@@ -1077,7 +1164,7 @@ void ClientThink_real( gentity_t *ent ) {
 	ent->watertype = pm.watertype;
 
 	// execute client events
-	ClientEvents( ent, oldEventSequence );
+	ClientEvents( ent, oldEventSequence, (pm.cmd.weaponPrimary & QC_CMD_HMG_ZOOM) != 0 );
 
 	// link entity now, after any personal teleporters have been used
 	trap_LinkEntity (ent);
@@ -1092,7 +1179,7 @@ void ClientThink_real( gentity_t *ent ) {
 	BotTestAAS( ent->r.currentOrigin );
 
 	// touch other objects
-	ClientImpacts( ent, &pm );
+	ClientImpacts( ent, &pm, incomingVelocity );
 
 	// save results of triggers and client events
 	if ( client->ps.eventSequence != oldEventSequence ) {
@@ -1240,6 +1327,35 @@ void SpectatorClientEndFrame( gentity_t *ent ) {
 }
 
 
+static void G_UpdateAfterliveHud( gentity_t *ent ) {
+	gclient_t *client = ent->client;
+	afterliveClassId_t id = client->pers.afterliveClass;
+	int charges = 0, readyTime;
+
+	if ( !client->pers.fnqlExtConfirmed || !(G_FnQLExtensions( ent->s.number ) & FNQL_EXT_HUD) ) {
+		return;
+	}
+	if ( id == AL_CLASS_KEEL ) {
+		G_RefreshAfterliveGrenades( ent );
+		charges = AFTERLIVE_GRENADE_CAPACITY - client->afterliveGrenadesSpent;
+	} else if ( id == AL_CLASS_ATHENA ) {
+		G_RefreshAfterliveHooks( ent );
+		charges = AFTERLIVE_HOOK_CAPACITY - client->afterliveHooksSpent;
+	} else if ( id == AL_CLASS_CLUTCH ) {
+		charges = AFTERLIVE_DASH_CAPACITY - client->dodgeSpent;
+	}
+	readyTime = id == AL_CLASS_STROGG ? client->pers.peekerReadyTime : client->afterliveAbilityReadyTime;
+	if ( client->afterliveHudSent && client->afterliveHudClass == id &&
+		client->afterliveHudReadyTime == readyTime && client->afterliveHudCharges == charges ) {
+		return;
+	}
+	client->afterliveHudSent = G_FnQLExtSend( ent->s.number, FNQL_EXT_HUD,
+		va( FNQL_EXT_CMD_HUD " %i %i %i", (int)id, readyTime, charges ) );
+	client->afterliveHudClass = id;
+	client->afterliveHudReadyTime = readyTime;
+	client->afterliveHudCharges = charges;
+}
+
 /*
 ==============
 ClientEndFrame
@@ -1259,7 +1375,36 @@ void ClientEndFrame( gentity_t *ent ) {
 	if ( !ent->client )
 		return;
 
+	G_RunTriboltBurst( ent );
+	if ( ent->client->afterliveReconUntil ) {
+		G_UpdateAfterliveRecon( ent );
+	}
+	if ( ent->client->afterliveGhostUntil ) {
+		G_UpdateAfterliveGhost( ent, qfalse );
+	}
+	if ( ent->client->afterliveTrailUntil ) {
+		G_UpdateAfterliveTrail( ent );
+	}
+	if ( ent->client->afterliveAcidRemaining ) {
+		G_UpdateAfterliveAcid( ent );
+	}
+	if ( ent->client->afterliveHook || ent->client->afterliveHookThrowAt ) {
+		G_UpdateAfterliveHook( ent );
+	}
+	if ( ent->client->afterliveFlameLaunchAt || ent->client->afterliveBurnUntil ) {
+		G_UpdateAfterliveFlame( ent );
+	}
+
 	ent->r.svFlags &= ~svf_self_portal2;
+	if ( ent->client->afterlivePeekerNum && (!g_afterliveClasses.integer || ent->health <= 0 ||
+		ent->client->sess.sessionTeam == TEAM_SPECTATOR || level.intermissiontime ||
+		ent->client->pers.afterliveClass != AL_CLASS_STROGG) ) G_EndPeeker( ent );
+	if ( ent->client->afterlivePeekerNum &&
+		level.time >= g_entities[ent->client->afterlivePeekerNum].s.time ) {
+		G_StartPeekerCooldown( ent );
+		G_EndPeeker( ent );
+		trap_SendServerCommand( ent->s.number, "print \"Peeker: flight time expired. Control returned to Strogg.\n\"" );
+	}
 
 	// spectators, and players waiting out a deferred spawn, as in retail
 	// (qagamex86 0x1003560b, which tests the spectator pm_type)
@@ -1269,6 +1414,8 @@ void ClientEndFrame( gentity_t *ent ) {
 	}
 
 	client = ent->client;
+
+	G_UpdateAfterliveHud( ent );
 
 	// turn off any expired powerups by the level clock, unless the player is
 	// held in place (retail qagamex86 0x10035640); runes never expire, they
@@ -1324,6 +1471,7 @@ void ClientEndFrame( gentity_t *ent ) {
 
 	// set the latest info
 	BG_PlayerStateToEntityState( &client->ps, &ent->s, qtrue );
+	if ( client->afterlivePeekerNum ) ent->s.powerups |= 1 << PW_INVIS;
 
 	SendPendingPredictableEvents( &client->ps );
 
@@ -1333,7 +1481,10 @@ void ClientEndFrame( gentity_t *ent ) {
 	frames = level.framenum - client->lastUpdateFrame - 1;
 
 	// PVS prediction
-	if ( g_predictPVS.integer && svf_self_portal2 ) {
+	if ( client->afterlivePeekerNum && svf_self_portal2 ) {
+		VectorCopy( g_entities[client->afterlivePeekerNum].r.currentOrigin, ent->r.s.origin2 );
+		ent->r.svFlags |= svf_self_portal2;
+	} else if ( g_predictPVS.integer && svf_self_portal2 ) {
 		int lag;
 		sent.s = ent->s;
 		sent.r = ent->r;

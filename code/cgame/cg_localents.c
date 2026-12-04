@@ -560,6 +560,11 @@ static void CG_AddExplosion( localEntity_t *ex ) {
 	refEntity_t	*ent;
 
 	ent = &ex->refEntity;
+	if ( ex->impactFrames ) {
+		int frame = (cg.time - ex->startTime) * 30 / 1000;
+		if (frame < 0 || frame >= ex->numImpactFrames) return;
+		ent->customShader = ex->impactFrames[frame];
+	}
 
 	// add the entity
 	if ( intShaderTime )
@@ -941,6 +946,11 @@ void CG_AddLocalEntities( void ) {
 			CG_AddMoveScaleFade( le );
 			break;
 
+		case LE_AFTERLIVE_ORB_WAVE:
+		case LE_AFTERLIVE_WAVE:
+			CG_AddAfterliveWave( le );
+			break;
+
 		case LE_FADE_RGB:			// teleporters, railtrails
 			CG_AddFadeRGB( le );
 			break;
@@ -977,6 +987,7 @@ void CG_AddLocalEntities( void ) {
 			break;
 		}
 	}
+	CG_AfterLiveProps();
 }
 
 

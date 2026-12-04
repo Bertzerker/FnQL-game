@@ -133,6 +133,23 @@ game_sources = files(
   'code/game/g_json.c',
   'code/game/g_statsreport.c',
   'code/game/g_cmds.c',
+  'code/game/g_afterlive_orb.c',
+  'code/game/g_afterlive_recon.c',
+  'code/game/g_warpath.c',
+  'code/game/g_afterlive_acid.c',
+  'code/game/g_afterlive_grenades.c',
+  'code/game/g_afterlive_ghost.c',
+  'code/game/g_afterlive_trail.c',
+  'code/game/g_afterlive_rush.c',
+  'code/game/g_afterlive_flame.c',
+  'code/game/g_afterlive_inject.c',
+  'code/game/g_afterlive_hook.c',
+  'code/game/g_afterlive_totem.c',
+  'code/game/g_afterlive_berserk.c',
+  'code/game/g_afterlive_dual.c',
+  'code/game/g_afterlive_turret.c',
+  'code/game/g_afterlive_clutch.c',
+  'code/game/g_qc.c',
   'code/game/g_vote.c',
   'code/game/g_admin.c',
   'code/game/g_commandextras.c',
@@ -188,6 +205,14 @@ cgame = shared_library(module_prefix + 'cgame' + module_arch,
   files(
     'code/cgame/cg_consolecmds.c',
     'code/cgame/cg_draw.c',
+    'code/cgame/cg_afterlive.c',
+    'code/cgame/cg_warpath.c',
+    'code/cgame/cg_domination.c',
+    'code/cgame/cg_afterlive_flame.c',
+    'code/cgame/cg_afterlive_inject.c',
+    'code/cgame/cg_afterlive_hook.c',
+    'code/cgame/cg_afterlive_totem.c',
+    'code/cgame/cg_afterlive_berserk.c',
     'code/cgame/cg_text.c',
     'code/cgame/cg_statushud.c',
     'code/cgame/cg_matchclocks.c',
@@ -241,6 +266,8 @@ cgame = shared_library(module_prefix + 'cgame' + module_arch,
     'code/cgame/cg_newdraw.c',
     'code/ui/ui_shared.c',
     'code/cgame/cg_players.c',
+    'code/cgame/cg_ragdoll.c',
+    'code/cgame/cg_afterlive_props.c',
     'code/cgame/cg_playerpresentation.c',
     'code/cgame/cg_playerstate.c',
     'code/cgame/cg_predict.c',
@@ -548,6 +575,10 @@ game_fnql_ext = executable('game_fnql_ext', files('tests/game_fnql_ext.c', 'code
     'code/game/q_shared.c', 'code/game/q_math.c', 'code/game/bg_lib.c'),
   c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
 test('game-fnql-ext', game_fnql_ext, suite: 'unit')
+game_warpath = executable('game_warpath', files('tests/game_warpath.c', 'code/game/g_warpath.c',
+    'code/game/q_shared.c', 'code/game/q_math.c', 'code/game/bg_lib.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('game-warpath', game_warpath, suite: 'unit')
 game_numbers = executable('game_numbers', files('tests/game_numbers.c',
     'code/game/q_shared.c', 'code/game/q_math.c', 'code/game/bg_lib.c'),
   c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
@@ -574,6 +605,50 @@ test('game-quadhog', game_quadhog, suite: 'unit')
 game_domination = executable('game_domination', files('tests/game_domination.c', 'code/game/g_domination.c'),
   c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
 test('game-domination', game_domination, suite: 'unit')
+
+afterlive_orb_test = executable('afterlive_orb_test', files('tests/afterlive_orb.c', 'code/game/g_afterlive_orb.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-orb', afterlive_orb_test, suite: 'unit')
+
+afterlive_acid_test = executable('afterlive_acid_test', files('tests/afterlive_acid.c', 'code/game/g_afterlive_acid.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-acid', afterlive_acid_test, suite: 'unit')
+
+afterlive_grenades_test = executable('afterlive_grenades_test', files('tests/afterlive_grenades.c', 'code/game/g_afterlive_grenades.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-grenades', afterlive_grenades_test, suite: 'unit')
+
+afterlive_trail_test = executable('afterlive_trail_test', files('tests/afterlive_trail.c', 'code/game/g_afterlive_trail.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-trail', afterlive_trail_test, suite: 'unit')
+
+afterlive_flame_test = executable('afterlive_flame_test', files('tests/afterlive_flame.c', 'code/game/g_afterlive_flame.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-flame', afterlive_flame_test, suite: 'unit')
+
+afterlive_inject_test = executable('afterlive_inject_test', files('tests/afterlive_inject.c', 'code/game/g_afterlive_inject.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-inject', afterlive_inject_test, suite: 'unit')
+
+afterlive_hook_test = executable('afterlive_hook_test', files('tests/afterlive_hook.c', 'code/game/g_afterlive_hook.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-hook', afterlive_hook_test, suite: 'unit')
+
+afterlive_totem_test = executable('afterlive_totem_test', files('tests/afterlive_totem.c', 'code/game/g_afterlive_totem.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-totem', afterlive_totem_test, suite: 'unit')
+
+afterlive_turret_test = executable('afterlive_turret_test', files('tests/afterlive_turret.c', 'code/game/g_afterlive_turret.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-turret', afterlive_turret_test, suite: 'unit')
+
+afterlive_dual_test = executable('afterlive_dual_test', files('tests/afterlive_dual.c', 'code/game/g_afterlive_dual.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-dual', afterlive_dual_test, suite: 'unit')
+
+afterlive_berserk_test = executable('afterlive_berserk_test', files('tests/afterlive_berserk.c', 'code/game/g_afterlive_berserk.c'),
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-berserk', afterlive_berserk_test, suite: 'unit')
 
 game_admin = executable('game_admin', files('tests/game_admin.c', 'code/game/g_admin.c', 'code/game/g_access.c',
   'code/game/g_commandextras.c', 'code/game/g_race.c'),
@@ -663,6 +738,11 @@ pmove_replay = executable('pmove_replay',
   c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'],
   dependencies: [math_dep])
 test('pmove-replay', pmove_replay, args: [pmove_golden], suite: ['unit', 'parity'], timeout: 300)
+
+afterlive_nyx_test = executable('afterlive_nyx_test',
+  files('tests/afterlive_nyx.c', 'code/game/g_afterlive_ghost.c') + lockstep_common_sources,
+  c_args: c_args + ['-DQAGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('afterlive-nyx', afterlive_nyx_test, suite: 'unit')
 
 # Gate G1: boot the module on a retail map in an FnQL dedicated server.
 if get_option('fnql-dedicated') != ''

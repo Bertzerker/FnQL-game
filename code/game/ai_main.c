@@ -1549,7 +1549,7 @@ int BotAIStartFrame(int time) {
 				continue;
 			}
 			// do not update missiles
-			if ( ent->s.eType == ET_MISSILE && ent->s.weapon != WP_GRAPPLING_HOOK ) {
+			if ( ent->s.eType == ET_MISSILE && ent->s.weapon != WP_GRAPPLING_HOOK && !G_IsSettledTotem(ent) ) {
 				if ( *s == qfalse ) {
 					*s = qtrue;
 					trap_BotLibUpdateEntity( i, NULL );
@@ -1618,7 +1618,7 @@ int BotAIStartFrame(int time) {
 					// retail compares with its weapon table's maximum ammo; the
 					// sixteenth slot has no row and reads the word after the
 					// table, an address, so only unlimited ammo counts there
-					const int full = w < WP_NUM_WEAPONS ? bg_weaponMaxAmmo[w] : 0x7fffffff;
+					const int full = w < WP_NUM_WEAPONS ? BG_WeaponMaxAmmo( w ) : 0x7fffffff;
 					state.ammoFull[w] = ps->ammo[w] >= full || ps->ammo[w] == -1;
 				}
 			}

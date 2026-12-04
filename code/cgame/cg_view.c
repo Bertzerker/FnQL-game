@@ -657,6 +657,28 @@ static int CG_CalcViewValues( void ) {
 		}
 	}
 */
+	if ( cg.afterlivePeekerNum ) {
+		const centity_t *drone = &cg_entities[cg.afterlivePeekerNum];
+		const entityState_t *s = &drone->currentState;
+		usercmd_t cmd;
+		int i;
+		VectorCopy( s->pos.trBase, cg.refdef.vieworg );
+		if ( drone->interpolate && cg.nextSnap && cg.nextSnap->serverTime > cg.snap->serverTime ) {
+			float f = Com_Clamp(0, 1, (float)(cg.time - cg.snap->serverTime) /
+				(cg.nextSnap->serverTime - cg.snap->serverTime));
+			for ( i = 0; i < 3; ++i ) cg.refdef.vieworg[i] += f *
+				(drone->nextState.pos.trBase[i] - s->pos.trBase[i]);
+		}
+		VectorCopy( s->apos.trBase, cg.refdefViewAngles );
+		if ( !cg.demoPlayback && trap_GetUserCmd(trap_GetCurrentCmdNumber(), &cmd) ) {
+			for ( i = 0; i < 2; ++i ) cg.refdefViewAngles[i] =
+				AngleNormalize180(SHORT2ANGLE(cmd.angles[i] + ps->delta_angles[i]));
+			cg.refdefViewAngles[PITCH] = Com_Clamp(-89, 89, cg.refdefViewAngles[PITCH]);
+		}
+		AnglesToAxis( cg.refdefViewAngles, cg.refdef.viewaxis );
+		return CG_CalcFov();
+	}
+
 	// intermission view
 	if ( ps->pm_type == PM_INTERMISSION ) {
 		VectorCopy( ps->origin, cg.refdef.vieworg );
@@ -701,6 +723,8 @@ static int CG_CalcViewValues( void ) {
 	if ( cg.renderingThirdPerson ) {
 		// back away from character
 		CG_OffsetThirdPersonView();
+		if ((cg_eisenRagdoll.integer == 2 || cg_rangerRagdoll.integer == 2 || cg_anarkiRagdoll.integer == 2 || cg_athenaRagdoll.integer == 2 || cg_bjRagdoll.integer == 2 || cg_clutchRagdoll.integer == 2 || cg_deathknightRagdoll.integer == 2 || cg_doomslayerRagdoll.integer == 2 || cg_galenaRagdoll.integer == 2 || cg_keelRagdoll.integer == 2 || cg_nyxRagdoll.integer == 2 || cg_scalebearerRagdoll.integer == 2 || cg_slashRagdoll.integer == 2 || cg_sorlagRagdoll.integer == 2 || cg_stroggRagdoll.integer == 2 || cg_visorRagdoll.integer == 2) && cg.predictedPlayerState.pm_type == PM_DEAD)
+			CG_RagdollTestCamera();
 	} else {
 		// offset for local bobbing and kicks
 		CG_OffsetFirstPersonView();
@@ -858,11 +882,24 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 	if ( cg.clientFrame == 0 )
 		CG_FirstFrame();
 
+	cg.afterlivePeekerNum = 0;
+	if ( cg.snap->ps.clientNum == cg.clientNum && cg.snap->ps.pm_type == PM_NORMAL ) {
+		int i;
+		for ( i = 0; i < cg.snap->numEntities; ++i ) {
+			const entityState_t *s = &cg.snap->entities[i];
+			if ( s->eType == ET_GENERAL && s->generic1 == AFTERLIVE_PILOTED_PEEKER &&
+				s->otherEntityNum == cg.clientNum ) {
+				cg.afterlivePeekerNum = s->number;
+				break;
+			}
+		}
+	}
+
 	// update cg.predictedPlayerState
 	CG_PredictPlayerState();
 
 	// decide on third person view
-	cg.renderingThirdPerson = cg_thirdPerson.integer || (cg.snap->ps.stats[STAT_HEALTH] <= 0);
+	cg.renderingThirdPerson = cg.afterlivePeekerNum || cg_thirdPerson.integer || (cg.snap->ps.stats[STAT_HEALTH] <= 0);
 
 	CG_TrackClientTeamChange();
 
@@ -901,9 +938,15 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 		CG_AddMarks();
 		CG_AddParticles ();
 		CG_AddLocalEntities();
+		CG_AddClutchBeams();
+		CG_AddAfterliveFlames();
+		CG_AddAfterliveInjects();
+		CG_AddAfterliveBerserk();
+		CG_AddWarpath();
 	}
 	CG_UpdateWeaponSelection();
-	CG_AddViewWeapon( &cg.predictedPlayerState );
+	if ( !cg.afterlivePeekerNum ) CG_AddViewWeapon( &cg.predictedPlayerState );
+	CG_FinishViewHook();
 
 	// add buffered sounds
 	CG_PlayBufferedSounds();

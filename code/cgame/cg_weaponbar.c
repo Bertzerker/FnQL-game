@@ -181,6 +181,8 @@ void CG_DrawWeaponSelect(void) {
     /* 100531ac..10053206 counts registered map icons for full-bar spacing,
      * but follow views count only owned weapons. Never register unowned ones. */
     for (weapon=WP_MACHINEGUN;weapon<WP_NUM_WEAPONS;++weapon) {
+        if (cgs.qcMode && BG_QCUpgradeWeapon(BG_QCAmmoFamily(weapon)) &&
+            weapon != BG_QCAmmoWeapon(&cg.snap->ps, weapon)) continue;
         if (owned&(1u<<weapon)) CG_RegisterWeapon(weapon);
         else if (!cg_drawFullWeaponBar.integer || followed) continue;
         if (cg_weapons[weapon].weaponIcon) weapons[count++]=weapon;
@@ -213,7 +215,7 @@ void CG_DrawWeaponSelect(void) {
         }
         if (!(percentile>=.01f && percentile<=1)) percentile=percentile<.01f ? .01f : percentile>1 ? 1 : .2f;
         /* Unlike the main ammo warning, 100536e6 truncates this threshold. */
-        threshold=(int)(bg_weaponMaxAmmo[weapon]*percentile);
+        threshold=(int)(BG_WeaponMaxAmmo( weapon )*percentile);
         if (!ammo && cg_lowAmmoWeaponBarWarning.integer) {
             ink[1]=ink[2]=0; ink[3]=followed ? (selected ? .6f : .4f) : .8f;
         } else {

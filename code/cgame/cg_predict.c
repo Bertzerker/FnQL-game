@@ -15,6 +15,10 @@ static	centity_t	*cg_solidEntities[MAX_ENTITIES_IN_SNAPSHOT];
 static	int			cg_numTriggerEntities;
 static	centity_t	*cg_triggerEntities[MAX_ENTITIES_IN_SNAPSHOT];
 
+static qboolean CG_IsTurretShotBox( const entityState_t *state ) {
+	return state->eType == ET_GENERAL && state->generic1 == AFTERLIVE_TURRET_MODEL && !state->solid;
+}
+
 /* Retail 1000af31..4f: exhausted command history, excluding restart/future
  * commands and the first three seconds after level start. Failed native
  * reads cannot establish a disconnect. Wide subtraction also handles seeks. */
@@ -61,7 +65,7 @@ void CG_BuildSolidList( void ) {
 			continue;
 		}
 
-		if ( cent->nextState.solid ) {
+		if ( cent->nextState.solid || CG_IsTurretShotBox( &snap->entities[i] ) ) {
 			cg_solidEntities[cg_numSolidEntities] = cent;
 			cg_numSolidEntities++;
 			continue;
@@ -90,11 +94,26 @@ static void CG_ClipMoveToEntities ( const vec3_t start, const vec3_t mins, const
 		cent = cg_solidEntities[ i ];
 		ent = &cent->currentState;
 
-		if ( ent->number == skipNumber ) {
+		if ( ent->number == skipNumber || ( !cent->currentValid && !cent->nextState.solid ) ) {
 			continue;
 		}
 
-		if ( ent->solid == SOLID_BMODEL ) {
+		if ( CG_IsTurretShotBox( ent ) ) {
+			const int owner = ent->otherEntityNum;
+			if ( !(mask & CONTENTS_CORPSE) || skipNumber < 0 || skipNumber >= MAX_CLIENTS ||
+				owner < 0 || owner >= MAX_CLIENTS || skipNumber == owner ) {
+				continue;
+			}
+			if ( cgs.gametype >= GT_TEAM && cgs.clientinfo[owner].infoValid && cgs.clientinfo[skipNumber].infoValid &&
+				cgs.clientinfo[owner].team == cgs.clientinfo[skipNumber].team ) {
+				continue;
+			}
+			VectorSet( bmins, -AFTERLIVE_TURRET_HALF_WIDTH, -AFTERLIVE_TURRET_HALF_WIDTH, 0 );
+			VectorSet( bmaxs, AFTERLIVE_TURRET_HALF_WIDTH, AFTERLIVE_TURRET_HALF_WIDTH, AFTERLIVE_TURRET_HEIGHT );
+			cmodel = trap_CM_TempBoxModel( bmins, bmaxs );
+			VectorCopy( vec3_origin, angles );
+			VectorCopy( cent->lerpOrigin, origin );
+		} else if ( ent->solid == SOLID_BMODEL ) {
 			// special value for bmodel
 			cmodel = trap_CM_InlineModel( ent->modelindex );
 			VectorCopy( cent->lerpAngles, angles );
@@ -337,11 +356,17 @@ static void CG_AddArmor( const gitem_t *item, int quantity ) {
 
 static void CG_AddAmmo( int weapon, int count )
 {
+	weapon = BG_QCAmmoWeapon( &cg.predictedPlayerState, weapon );
+	if ( cgs.qcMode && cg.predictedPlayerState.ammo[weapon] == -1 ) return;
 	if ( weapon == WP_GAUNTLET || weapon == WP_GRAPPLING_HOOK ) {
 		cg.predictedPlayerState.ammo[weapon] = -1;
 	} else {
 		cg.predictedPlayerState.ammo[weapon] += count;
-		if ( weapon >= WP_MACHINEGUN && weapon <= WP_BFG ) {
+		if ( cgs.qcMode && BG_QCUpgradeWeapon( BG_QCAmmoFamily( weapon ) ) ) {
+			int limit = BG_WeaponMaxAmmo( weapon );
+			if ( limit > 0 && cg.predictedPlayerState.ammo[weapon] > limit )
+				cg.predictedPlayerState.ammo[weapon] = limit;
+		} else if ( weapon >= WP_MACHINEGUN && weapon <= WP_BFG ) {
 			if ( cg.predictedPlayerState.ammo[weapon] > AMMO_HARD_LIMIT ) {
 				cg.predictedPlayerState.ammo[weapon] = AMMO_HARD_LIMIT;
 			}
@@ -357,7 +382,7 @@ static void CG_AddWeapon( int weapon, int quantity, qboolean dropped )
 	//ammo = quantity;
 
 	// dropped items and teamplay weapons always have full ammo
-	if ( !dropped && cgs.gametype != GT_TEAM ) {
+	if ( !cgs.qcMode && !dropped && cgs.gametype != GT_TEAM ) {
 		if ( cg.predictedPlayerState.ammo[ weapon ] < quantity ) {
 			quantity = quantity - cg.predictedPlayerState.ammo[ weapon ];
 		} else {
@@ -430,7 +455,9 @@ static void CG_PickupPrediction( centity_t *cent, const gitem_t *item ) {
 		int limit;
 
 		limit = cg.predictedPlayerState.stats[ STAT_MAX_HEALTH ]; // soft limit
-		if ( !Q_stricmp( item->classname, "item_health_small" ) || !Q_stricmp( item->classname, "item_health_mega" ) ) {
+		if ( cgs.qcMode ) {
+			limit = BG_QCHealthCap( &cg.predictedPlayerState, item->giTag );
+		} else if ( item->giTag == HEALTH_TIER_SMALL || item->giTag == HEALTH_TIER_MEGA ) {
 			limit *= 2; // hard limit
 		}
 
@@ -490,7 +517,8 @@ static void CG_TouchItem( centity_t *cent ) {
 		return;
 	}
 
-	if ( !cg_predictItems.integer ) {
+	// Timed items stay in snapshots while their server trigger is disabled.
+	if ( !cg_predictItems.integer || ( cent->currentState.eFlags & EF_NODRAW ) ) {
 		return;
 	}
 
@@ -510,6 +538,9 @@ static void CG_TouchItem( centity_t *cent ) {
 	}
 
 	item = &bg_itemlist[ cent->currentState.modelindex ];
+
+	// Only the server knows the current charge count at the instant of contact.
+	if ( item->giType == IT_COOLDOWN || cent->currentState.generic1 == AFTERLIVE_STROYENT_CELL ) return;
 
 	// Special case for flags.  
 	// We don't predict touching our own flag
@@ -550,8 +581,10 @@ static void CG_TouchItem( centity_t *cent ) {
 	// if it's a weapon, give them some predicted ammo so the autoswitch will work
 	if ( item->giType == IT_WEAPON ) {
 		cg.predictedPlayerState.stats[ STAT_WEAPONS ] |= 1 << item->giTag;
-		if ( !cg.predictedPlayerState.ammo[ item->giTag ] ) {
-			cg.predictedPlayerState.ammo[ item->giTag ] = 1;
+		BG_QCMergeWeaponFamilies( &cg.predictedPlayerState );
+		int slot = BG_QCAmmoWeapon( &cg.predictedPlayerState, item->giTag );
+		if ( !cg.predictedPlayerState.ammo[slot] ) {
+			cg.predictedPlayerState.ammo[slot] = 1;
 		}
 	}
 }
@@ -939,7 +972,7 @@ void CG_PredictPlayerState( void ) {
 
 
 	// demo playback just copies the moves
-	if ( cg.demoPlayback || (cg.snap->ps.pm_flags & PMF_FOLLOW) ) {
+	if ( cg.afterlivePeekerNum || cg.demoPlayback || (cg.snap->ps.pm_flags & PMF_FOLLOW) ) {
 		CG_InterpolatePlayerState( qfalse );
 		return;
 	}
@@ -961,7 +994,7 @@ void CG_PredictPlayerState( void ) {
 	else {
 		cg_pmove.tracemask = MASK_PLAYERSOLID;
 	}
-	if ( cg.snap->ps.persistant[PERS_TEAM] == TEAM_SPECTATOR ) {
+	if ( cg.snap->ps.persistant[PERS_TEAM] == TEAM_SPECTATOR || cg.afterliveGhostUntil > cg.time ) {
 		cg_pmove.tracemask &= ~CONTENTS_BODY;	// spectators can fly through bodies
 	}
 
@@ -1197,6 +1230,11 @@ void CG_PredictPlayerState( void ) {
 #endif
 		if ( /*cg_optimizePrediction.integer && */ ( cmdNum >= predictCmd || ( stateIndex + 1 ) % NUM_SAVED_STATES == cg.stateHead ) ) {
 
+			if ( cg.afterliveHudClass == AL_CLASS_SCALEBEARER && cg_pmove.ps->clientNum == cg.clientNum ) {
+				BG_AfterliveRushMove( &cg_pmove, cg.afterliveHudReadyTime );
+			}
+			if ( cg.drillUntil[cg_pmove.ps->clientNum] > cg_pmove.cmd.serverTime ) cg_pmove.cmd.buttons &= ~BUTTON_ATTACK;
+			cg_pmove.afterliveDualUntil = cg.afterliveDualUntil[cg_pmove.ps->clientNum];
 			Pmove( &cg_pmove );
 
 			// add push trigger movement effects

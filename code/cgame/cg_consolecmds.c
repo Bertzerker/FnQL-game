@@ -510,6 +510,38 @@ typedef struct {
 static void CG_ChatHistoryDown_f(void) { CG_ChatHistoryShow(qtrue); }
 static void CG_ChatHistoryUp_f(void) { CG_ChatHistoryShow(qfalse); }
 
+static int CG_AfterliveAbilityKey( void ) {
+	const char *arg = CG_Argv( 1 );
+	char *end;
+	const long key = strtol( arg, &end, 10 );
+
+	if ( *end || key <= 0 || key >= ARRAY_LEN( cg.afterliveAbilityHeld ) ) {
+		return -1;
+	}
+	return (int)key;
+}
+
+static void CG_AfterliveAbilityDown_f( void ) {
+	const int key = CG_AfterliveAbilityKey();
+
+	if ( key < 0 || cg.afterliveAbilityHeld[key] || !cg.snap || cg.demoPlayback
+		|| !atoi( Info_ValueForKey( CG_ConfigString( CS_SERVERINFO ), "g_afterliveClasses" ) ) ) {
+		return;
+	}
+	// The binding includes the key number on both edges. Dedupe held presses
+	// locally so each activation still sends the existing one-shot command.
+	cg.afterliveAbilityHeld[key] = qtrue;
+	trap_SendClientCommand( "ability" );
+}
+
+static void CG_AfterliveAbilityUp_f( void ) {
+	const int key = CG_AfterliveAbilityKey();
+
+	if ( key >= 0 ) {
+		cg.afterliveAbilityHeld[key] = qfalse;
+	}
+}
+
 static consoleCommand_t	commands[] = {
 	{ "testgun", CG_TestGun_f },
 	{ "testmodel", CG_TestModel_f },
@@ -567,6 +599,8 @@ static consoleCommand_t	commands[] = {
 	{ "+chat", CG_ChatHistoryDown_f },	// retail table 10078f28
 	{ "-chat", CG_ChatHistoryUp_f },
 	{ "togglechathistory", CG_ChatHistoryToggle },
+	{ "+afterliveability", CG_AfterliveAbilityDown_f },
+	{ "-afterliveability", CG_AfterliveAbilityUp_f },
 	{ "+pstats", CG_PlayerStatsDown_f },	// retail table 10078de8
 	{ "-pstats", CG_PlayerStatsUp_f },
 	{ "loaddeferred", CG_LoadDeferredPlayers }

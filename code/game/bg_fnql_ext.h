@@ -27,16 +27,27 @@
 
 #define FNQL_EXT_SERVERINFO_KEY	"fnql_game"
 #define FNQL_EXT_USERINFO_KEY	"fnql_cg"
+#define FNQL_EXT_AFTERLIVE_KEY	"fnql_al"
 
 // the extension protocol both sides speak; a peer offering a newer one is
 // answered at this one
 #define FNQL_EXT_PROTOCOL		1
 
 #define FNQL_EXT_HELLO			0x00000001u
-#define FNQL_EXT_SUPPORTED		( FNQL_EXT_HELLO )
+#define FNQL_EXT_AFTERLIVE		0x00000002u
+#define FNQL_EXT_HUD_KEY "fnql_alhud"
+#define FNQL_EXT_HUD 0x00000004u
+#define FNQL_EXT_CMD_HUD "afterlive_hud"
+#define FNQL_EXT_HMG_ZOOM_KEY "fnql_hmgzoom"
+#define FNQL_EXT_HMG_ZOOM 0x00000008u
+#define FNQL_EXT_SUPPORTED		( FNQL_EXT_HELLO | FNQL_EXT_AFTERLIVE | FNQL_EXT_HUD | FNQL_EXT_HMG_ZOOM )
 
 #define FNQL_EXT_CMD_HELLO		"fnql_hello"	// server -> client
 #define FNQL_EXT_CMD_ACK		"fnql_ack"		// client -> server
+// client -> server: a cgame restarted inside the level (vid_restart) lost the
+// handshake and the HUD state; the server sends the hello again.  Sent only
+// to a server that announced fnql_game.
+#define FNQL_EXT_CMD_RESEND		"fnql_resend"
 
 // Parses an extension protocol offer ("1"); anything that is not a plain
 // decimal number from 1 to 9999 is no offer (0).
