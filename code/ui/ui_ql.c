@@ -75,6 +75,8 @@ void UI_QLSelectMap(int row) {
     if (index >= 0) {
         mapInfo *map = &uiInfo.mapList[index];
         const char *image = map->imageName;
+        if (map->mapLoadName && trap_Cvar_VariableValue("ui_debug"))
+            Com_Printf("Callvote map row %d: %s\n", row, map->mapLoadName);
         if (!image && map->mapLoadName) image = va("levelshots/preview/%s", map->mapLoadName);
         if (image) uiInfo.serverStatus.currentServerPreview = trap_R_RegisterShaderNoMip(image);
     }

@@ -4544,6 +4544,7 @@ static qboolean MapList_Parse(char **p) {
 	uiInfo.mapCount = 0;
 
 	while ( 1 ) {
+		char *entryStart = *p;
 		token = COM_ParseExt(p, qtrue);
 
 		if (Q_stricmp(token, "}") == 0) {
@@ -4555,6 +4556,11 @@ static qboolean MapList_Parse(char **p) {
 		}
 
 		if (token[0] == '{') {
+			if (uiInfo.mapCount >= MAX_MAPS) {
+				SkipBracedSection(&entryStart);
+				*p = entryStart;
+				continue;
+			}
 			if (!String_Parse(p, &uiInfo.mapList[uiInfo.mapCount].mapName) || !String_Parse(p, &uiInfo.mapList[uiInfo.mapCount].mapLoadName) 
 				||!Int_Parse(p, &uiInfo.mapList[uiInfo.mapCount].teamMembers) ) {
 				return qfalse;
@@ -4586,11 +4592,7 @@ static qboolean MapList_Parse(char **p) {
   		uiInfo.mapList[uiInfo.mapCount].cinematic = -1;
 			uiInfo.mapList[uiInfo.mapCount].levelShot = trap_R_RegisterShaderNoMip(va("levelshots/%s_small", uiInfo.mapList[uiInfo.mapCount].mapLoadName));
 
-			if (uiInfo.mapCount < MAX_MAPS) {
-				uiInfo.mapCount++;
-			} else {
-				Com_Printf("Too many maps, last one replaced!\n");
-			}
+			uiInfo.mapCount++;
 		}
 	}
 	return qfalse;
