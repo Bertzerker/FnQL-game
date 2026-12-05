@@ -2377,7 +2377,10 @@ void CG_AddViewWeapon( playerState_t *ps ) {
 			cg.viewArmModel = trap_FS_FOpenFile(path,NULL,FS_READ)>0 ? trap_R_RegisterModel(path) : 0;
 		}
 		int bank = CG_QCGripBank(ps->weapon);
-		int idle = ci->animations[TORSO_STAND].firstFrame + bank*256;
+		const int sourceBank = cg.viewGripTransition ? arms.oldframe / 256 : bank;
+		const int targetBank = cg.viewGripTransition ? arms.frame / 256 : bank;
+		const int stand = ci->animations[TORSO_STAND].firstFrame;
+		const int idle = stand + sourceBank * 256;
 		// Camera-space grip positions (forward, left, up) for the QC weapon banks.
 		static const vec3_t gripPosition[] = {
 			{ 9, -8, -6 },       // machinegun
@@ -2392,16 +2395,23 @@ void CG_AddViewWeapon( playerState_t *ps ) {
 			{ 10, -8, -7 },      // rocket launcher
 			{ 12, -7, -9 }       // lightning gun
 		};
-		const float *position = gripPosition[bank];
 		orientation_t grip;
 		const float dualWeight = !Q_stricmp(ci->modelName,"iqm_bjw_rig") ?
 			(arms.oldframe >= 11*256 ? arms.backlerp : 0) +
 			(arms.frame >= 11*256 ? 1-arms.backlerp : 0) : 0;
-		int otherIdle = dualWeight > 0 ? idle + 11*256 : idle;
-		if (cg.viewArmModel && trap_R_LerpTag(&grip,ci->torsoModel,idle,otherIdle,dualWeight,"tag_weapon")) {
+		const int otherIdle = stand + targetBank * 256 + (dualWeight > 0 ? 11*256 : 0);
+		const float gripFraction = cg.viewGripTransition ? 1 - arms.backlerp : dualWeight;
+		if (cg.viewArmModel && trap_R_LerpTag(&grip,ci->torsoModel,idle,otherIdle,gripFraction,"tag_weapon")) {
 			vec3_t inverse[3];
 			for (int i=0;i<3;i++) for (int j=0;j<3;j++) inverse[i][j]=grip.axis[j][i];
 			MatrixMultiply(inverse, hand.axis, arms.axis);
+			vec3_t position;
+			VectorCopy( gripPosition[sourceBank], position );
+			if ( sourceBank != targetBank ) {
+				vec3_t delta;
+				VectorSubtract( gripPosition[targetBank], position, delta );
+				VectorMA( position, gripFraction, delta, position );
+			}
 			float lateral = position[1];
 			orientation_t offhand;
 			if (dualWeight > 0 && trap_R_LerpTag(&offhand, ci->torsoModel, otherIdle, otherIdle, 1, "tag_weapon2")) {
@@ -2410,7 +2420,7 @@ void CG_AddViewWeapon( playerState_t *ps ) {
 				lateral += dualWeight*(-0.5f * DotProduct(spacing, grip.axis[1])-lateral);
 			}
 			if (ps->weapon == WP_GAUNTLET && CG_BerserkVisible(ps->clientNum)) {
-				position = gripPosition[0];
+				VectorCopy( gripPosition[0], position );
 				lateral = position[1];
 			}
 			VectorMA(hand.origin,position[0],hand.axis[0],arms.origin);

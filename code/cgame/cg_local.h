@@ -153,8 +153,22 @@ typedef struct {
 } contactGait_t;
 
 typedef struct {
+	int oldFrame, frame;
+	float backlerp;
+} poseSample_t;
+
+typedef struct {
+	qhandle_t model;
+	int key, time, startTime, endTime, targetFrame;
+	poseSample_t last, from;
+} poseTransition_t;
+
+typedef struct {
 	lerpFrame_t		legs, torso, flag;
 	contactGait_t	contactGait;
+	poseTransition_t gaitTransition, gripTransition;
+	vec3_t gaitPoseOffset, gaitBlendOffset;
+	float gaitPoseYaw, gaitBlendYaw;
 	int				painTime;
 	int				painDirection;	// flip from 0 to 1
 	qboolean		painIgnore;
@@ -749,6 +763,7 @@ typedef struct {
 	vec3_t afterliveSightContacts[AFTERLIVE_SIGHT_MAX_CONTACTS];
 	refEntity_t viewTorso;
 	int viewTorsoFrame;
+	qboolean viewGripTransition;
 	qhandle_t viewArmSource, viewArmModel;
 	cgRaceState_t race;
 	qboolean raceRespawnUsed;
