@@ -1210,6 +1210,7 @@ void G_WriteSessionData( void );
 
 void G_InitSessionData( gclient_t *client, const char *team, qboolean isBot );
 int G_ClientPrivilege( int clientNum );
+qboolean G_CanAddBot( int clientNum );
 char *ConcatArgs( int start );
 void G_ShuffleTeams( void );
 void G_RespawnForShuffle( gentity_t *ent );

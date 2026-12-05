@@ -501,6 +501,18 @@ qboolean G_AdminCommand( gentity_t *ent, const char *cmd ) {
 	const adminCommand_t	*command;
 	int						i;
 
+	if ( ent && g_afterliveClasses.integer && !Q_stricmp( cmd, "addbot" ) ) {
+		if ( !G_CanAddBot( ent - g_entities ) )
+			G_CommandReply( ent, "print \"Adding bots on this server requires a Steam administrator.\n\"" );
+		else if ( !trap_Cvar_VariableIntegerValue( "bot_enable" ) )
+			G_CommandReply( ent, "print \"Bots are disabled on this server.\n\"" );
+		else if ( trap_Argc() < 2 || trap_Argc() > 4 )
+			G_CommandReply( ent, "print \"Usage: addbot <bot> [skill] [team]\n\"" );
+		else
+			Svcmd_AddBot_f();
+		return qtrue;
+	}
+
 	for ( i = 0; i < ARRAY_LEN( adminCommands ); i++ ) {
 		command = &adminCommands[i];
 		if ( Q_stricmp( cmd, command->name ) ) {

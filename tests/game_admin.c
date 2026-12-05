@@ -4,7 +4,21 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 level_locals_t level;
 gentity_t g_entities[MAX_GENTITIES];
-vmCvar_t g_gametype, g_timeoutLen, g_timeoutCount, g_cheats;
+vmCvar_t g_gametype, g_timeoutLen, g_timeoutCount, g_cheats, g_afterliveClasses;
+static qboolean authExtension = qtrue, steamVerified, dedicated = qtrue, botsEnabled = qtrue;
+static int addedBots;
+void Svcmd_AddBot_f(void) { ++addedBots; }
+int trap_Cvar_VariableIntegerValue(const char *key) {
+	if (!strcmp(key, "dedicated")) return dedicated;
+	CHECK(!strcmp(key, "bot_enable"));
+	return botsEnabled;
+}
+qboolean trap_GetValue(char *value, int size, const char *key) {
+	CHECK(!strcmp(key, "VerifiedSteamClient_FnQL:0"));
+	if (!authExtension) return qfalse;
+	Q_strncpyz(value, steamVerified ? "1" : "0", size);
+	return qtrue;
+}
 static gclient_t clients[4];
 static const char *args[8];
 static int argc, dropped = -1, replies, forced, consoleCommands;
@@ -102,6 +116,25 @@ int main(void) {
 	CHECK(!G_ParseAccount("18446744073709551616",&id));CHECK(!G_ParseAccount("-1",&id));CHECK(!G_ParseAccount("1x",&id));CHECK(!G_ParseAccount("",&id));
 	strcpy(fileData,"# policy\n76561198000000000|admin\r\n76561198000000001|mod\n76561198000000002|ban\n76561198000000003|bad\n18446744073709551616|admin\n");
 	G_LoadAccess();CHECK(G_ClientPrivilege(0)==2);CHECK(G_ClientPrivilege(1)==1);CHECK(G_ClientPrivilege(2)==-1);CHECK(G_ClientPrivilege(3)==0);
+	g_afterliveClasses.integer = 1;
+	command(0,"addbot","sarge",NULL); CHECK(!addedBots && strstr(message,"requires a Steam administrator"));
+	steamVerified = qtrue;
+	authExtension = qfalse;
+	command(0,"addbot","sarge",NULL); CHECK(!addedBots && strstr(message,"requires a Steam administrator"));
+	authExtension = qtrue;
+	command(1,"addbot","sarge",NULL); CHECK(!addedBots && strstr(message,"requires a Steam administrator"));
+	local = qtrue;
+	command(3,"addbot","sarge",NULL); CHECK(!addedBots && strstr(message,"requires a Steam administrator"));
+	dedicated = qfalse;
+	command(3,"addbot","sarge",NULL); CHECK(addedBots == 1);
+	local = qfalse;
+	dedicated = qtrue;
+	command(0,"addbot",NULL,NULL); CHECK(addedBots == 1 && strstr(message,"Usage: addbot"));
+	botsEnabled = qfalse;
+	command(0,"addbot","sarge",NULL); CHECK(addedBots == 1 && strstr(message,"Bots are disabled"));
+	botsEnabled = qtrue;
+	command(0,"addbot","sarge",NULL); CHECK(addedBots == 2);
+	g_afterliveClasses.integer = 0;
 	fileMissing=qtrue;G_LoadAccess();CHECK(G_ClientPrivilege(0)==2);fileMissing=qfalse;
 	local=qtrue;CHECK(G_ClientPrivilege(2)==3);local=qfalse;
 	command(0,"pause",NULL,NULL);CHECK(!level.timeoutStartTime);CHECK(strstr(message,"privileges required"));
