@@ -3093,6 +3093,136 @@ static void CG_PlantGaitFoot( const centity_t *cent, const clientInfo_t *ci, con
 	}
 }
 
+// IQM takes two keyframes. Finish the displayed fractional pose at its
+// nearest key before blending to the first key of the incoming animation.
+static qboolean CG_TransitionPose( poseTransition_t *transition, refEntity_t *part,
+		int key, int targetFrame, int duration, float *fraction ) {
+	qboolean active;
+
+	if ( !part->hModel || transition->model != part->hModel || cg.time < transition->time ||
+			cg.time - transition->time > 150 ) {
+		transition->endTime = 0;
+	} else if ( transition->key != key ) {
+		transition->from = transition->last;
+		transition->startTime = cg.time;
+		transition->endTime = cg.time + duration;
+		transition->targetFrame = targetFrame;
+	}
+	transition->model = part->hModel;
+	transition->key = key;
+	transition->time = cg.time;
+
+	*fraction = 1;
+	active = transition->endTime != 0;
+	if ( active ) {
+		const poseSample_t *from = &transition->from;
+		const qboolean useOld = from->backlerp >= .5f;
+		const float endpoint = useOld ? 1.f : 0.f;
+		const int settle = from->oldFrame != from->frame && from->backlerp != endpoint ? 20 : 0;
+		const int elapsed = cg.time - transition->startTime;
+		const float t = Com_Clamp( 0, 1, (float)(elapsed - settle) / (duration - settle) );
+
+		*fraction = t * t * (3 - 2 * t);
+		if ( elapsed < settle ) {
+			part->oldframe = from->oldFrame;
+			part->frame = from->frame;
+			part->backlerp = from->backlerp + (endpoint - from->backlerp) * elapsed / settle;
+		} else {
+			part->oldframe = useOld ? from->oldFrame : from->frame;
+			part->frame = transition->targetFrame;
+			part->backlerp = 1 - *fraction;
+		}
+		if ( cg.time >= transition->endTime ) {
+			transition->endTime = 0;
+		}
+	}
+
+	transition->last.oldFrame = part->oldframe;
+	transition->last.frame = part->frame;
+	transition->last.backlerp = part->backlerp;
+	return active;
+}
+
+static void CG_HoldPoseKey( lerpFrame_t *lf, int frame ) {
+	lf->oldFrame = lf->frame = frame;
+	lf->oldFrameTime = lf->frameTime = lf->animationTime = cg.time;
+	lf->backlerp = 0;
+}
+
+static void CG_PresentGait( centity_t *cent, const clientInfo_t *ci, contactGait_t *gait,
+		refEntity_t *legs ) {
+	playerEntity_t *pe = &cent->pe;
+	poseTransition_t *transition = &pe->gaitTransition;
+	const animation_t *clip = gait->anim ? CG_ContactGaitClip( ci, gait->anim, gait->cardinal ) : NULL;
+	const int key = gait->anim + (gait->cardinal ? MAX_TOTALANIMATIONS : 0);
+	const int target = clip ? clip->firstFrame + gait->bank * 256 + (int)gait->phase :
+		pe->legs.animation ? pe->legs.animation->firstFrame : legs->frame;
+	vec3_t baseOrigin, angles;
+	float fraction;
+
+	VectorCopy( legs->origin, baseOrigin );
+	vectoangles( legs->axis[0], angles );
+	if ( cent->currentState.groundEntityNum == ENTITYNUM_NONE || cg_noPlayerAnims.integer ||
+			!cg_animSpeed.integer ) {
+		transition->model = 0;
+		CG_PlantGaitFoot( cent, ci, gait, legs );
+	} else if ( CG_TransitionPose( transition, legs, key, target, 104, &fraction ) ) {
+		// Hold the destination playhead until the transition reaches it.
+		// Foot planting starts again from the blended position.
+		if ( transition->startTime == cg.time ) {
+			VectorCopy( pe->gaitPoseOffset, pe->gaitBlendOffset );
+			pe->gaitBlendYaw = pe->gaitPoseYaw;
+		}
+		if ( clip ) {
+			const int sample = transition->targetFrame - clip->firstFrame;
+			gait->bank = sample / 256;
+			gait->phase = sample % 256;
+			gait->turnStart = 0;
+		} else {
+			CG_HoldPoseKey( &pe->legs, transition->targetFrame );
+		}
+		gait->support = 0;
+		VectorScale( pe->gaitBlendOffset, 1 - fraction, gait->offset );
+		VectorAdd( legs->origin, gait->offset, legs->origin );
+
+		const float yaw = LerpAngle( pe->gaitBlendYaw, angles[YAW], fraction );
+		const float turn = DEG2RAD( yaw - angles[YAW] );
+		const float sine = sinf( turn ), cosine = cosf( turn );
+		for ( int i = 0; i < 3; i++ ) {
+			const float x = legs->axis[i][0], y = legs->axis[i][1];
+			legs->axis[i][0] = x * cosine - y * sine;
+			legs->axis[i][1] = x * sine + y * cosine;
+		}
+		angles[YAW] = yaw;
+	} else {
+		CG_PlantGaitFoot( cent, ci, gait, legs );
+	}
+	VectorSubtract( legs->origin, baseOrigin, pe->gaitPoseOffset );
+	pe->gaitPoseYaw = angles[YAW];
+}
+
+static qboolean CG_PresentGrip( centity_t *cent, refEntity_t *torso ) {
+	playerEntity_t *pe = &cent->pe;
+	const int bank = CG_QCGripBank( cent->currentState.weapon );
+	float fraction;
+
+	// Ability and recoil poses have their own presentation and timing.
+	if ( (cent->currentState.eFlags & EF_DEAD) || cg_noPlayerAnims.integer ||
+			!cg_animSpeed.integer || !pe->torso.animation ||
+			torso->oldframe < 0 || torso->oldframe >= 11 * 256 || torso->frame < 0 ||
+			torso->frame / 256 != bank || torso->frame % 256 >= 160 ) {
+		pe->gripTransition.model = 0;
+		return qfalse;
+	}
+	if ( !CG_TransitionPose( &pe->gripTransition, torso, bank,
+			bank * 256 + pe->torso.animation->firstFrame, 100, &fraction ) ) {
+		return qfalse;
+	}
+	CG_HoldPoseKey( &pe->torso, pe->gripTransition.targetFrame - bank * 256 );
+	pe->supportFrame = torso->backlerp >= .5f ? torso->oldframe : torso->frame;
+	return qtrue;
+}
+
 // Sample the rendered ankles independently of the gait controller. Anarki's
 // contact surface moves with the board, so report its local coordinates.
 static void CG_TraceRunContacts(const centity_t *cent, const clientInfo_t *ci, const refEntity_t *legs) {
@@ -3562,7 +3692,9 @@ void CG_Player( centity_t *cent ) {
 		}
 	}
 	if ( gait ) {
-		CG_PlantGaitFoot( cent, ci, gait, &legs );
+		CG_PresentGait( cent, ci, gait, &legs );
+	} else {
+		cent->pe.gaitTransition.model = 0;
 	}
 	if (cg_debugAnim.integer == 3 && cent->currentState.number == cg.clientNum &&
 		cent->currentState.groundEntityNum != ENTITYNUM_NONE) CG_TraceRunContacts(cent, ci, &legs);
@@ -3639,10 +3771,14 @@ void CG_Player( centity_t *cent ) {
 		return;
 	}
 
+	qboolean gripTransition = qfalse;
 	if ( ci->hasGripKickPoses && torso.hModel == ci->torsoModel ) {
-        CG_ApplyGripKick(&torso, cent);
-        CG_SupportTransition(cent,ci,&torso);
-    }
+		CG_ApplyGripKick( &torso, cent );
+		CG_SupportTransition( cent, ci, &torso );
+		gripTransition = CG_PresentGrip( cent, &torso );
+	} else {
+		cent->pe.gripTransition.model = 0;
+	}
     torso.customSkin = ci->torsoSkin;
 
 	VectorCopy( cent->lerpOrigin, torso.lightingOrigin );
@@ -3673,6 +3809,7 @@ void CG_Player( centity_t *cent ) {
 	if (cent == &cg.predictedPlayerEntity && !cg.renderingThirdPerson) {
 		cg.viewTorso = torso;
 		cg.viewTorsoFrame = cg.clientFrame;
+		cg.viewGripTransition = gripTransition;
 	}
 
 #ifdef MISSIONPACK
@@ -3965,6 +4102,8 @@ void CG_ResetPlayerEntity( centity_t *cent ) {
 
 	memset( &cent->pe.legs, 0, sizeof( cent->pe.legs ) );
 	memset( &cent->pe.contactGait, 0, sizeof( cent->pe.contactGait ) );
+	cent->pe.gaitTransition.model = 0;
+	cent->pe.gripTransition.model = 0;
 	cent->pe.legs.yawAngle = cent->rawAngles[YAW];
 	cent->pe.legs.yawing = qfalse;
 	cent->pe.legs.pitchAngle = 0;
