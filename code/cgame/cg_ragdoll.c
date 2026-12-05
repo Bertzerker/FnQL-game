@@ -552,7 +552,7 @@ qboolean CG_ChampionRagdoll(centity_t *cent,const refEntity_t *legs,const refEnt
     }
     if (!(legs->renderfx & RF_THIRD_PERSON)) {
         if (drawSkin(r)) {
-            if (!r->confirmedSkin && (r->mode==2 || cg_debugEvents.integer))
+            if (!r->confirmedSkin && (r->mode==2 || cg_debugEvents.integer || trap_Cvar_VariableValue("developer")))
                 CG_Printf("%s ragdoll IQM: lower and upper skinned, head attached, release joints %d\n",championNames[r->champion],r->releaseHands?(r->champion==RD_DOOM?4:r->champion==RD_CLUTCH?10:20):0);
             r->confirmedSkin=qtrue;
         } else drawRig(r);
