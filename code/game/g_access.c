@@ -94,6 +94,21 @@ int G_ClientPrivilege( int clientNum ) {
 	return at < accessCount && accessEntries[at].id == id ? accessEntries[at].privilege : 0;
 }
 
+qboolean G_CanAddBot( int clientNum ) {
+	char verified[8];
+	unsigned long long id;
+	int at;
+	if ( clientNum < 0 || clientNum >= level.maxclients ) return qfalse;
+	if ( !trap_Cvar_VariableIntegerValue( "dedicated" ) && G_ClientPrivilege( clientNum ) == 3 ) return qtrue;
+
+	id = trap_GetSteamId64( clientNum );
+	if ( ( id >> 32 ) != 0x01100001ULL || !(unsigned int)id ) return qfalse;
+	at = AccessPosition( id );
+	if ( at >= accessCount || accessEntries[at].id != id || accessEntries[at].privilege < 2 ) return qfalse;
+	return trap_GetValue( verified, sizeof( verified ), va( "VerifiedSteamClient_FnQL:%d", clientNum ) ) &&
+		!strcmp( verified, "1" );
+}
+
 void G_LoadAccess( void ) {
 	fileHandle_t file = FS_INVALID_HANDLE;
 	char path[MAX_QPATH], *buffer, *line;
