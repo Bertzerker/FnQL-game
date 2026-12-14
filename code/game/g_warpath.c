@@ -67,6 +67,10 @@ static const vec3_t wpMins = { -15, -15, -24 }, wpMaxs = { 15, 15, 32 };
 
 static struct {
 	vec3_t		point[WP_BUILD_POINTS];
+	qboolean	portalAfter[WP_BUILD_POINTS];
+	int			portalNode[WP_MAX_POINTS];
+	int			escortNode, escortUntil;
+	int			portalCount;
 	float		along[WP_BUILD_POINTS + 1];	// distance at each point; [count] is the lap
 	int			count;
 	float		length;
@@ -90,13 +94,64 @@ qboolean G_WarpathActive( void ) {
 // path geometry
 // ----------------------------------------------------------------------------
 
+// Consecutive waypoints at a real trigger and its destination form an instant transition.
+static void WP_FindPortals( void ) {
+	int i, j, k;
+	memset( wp.portalAfter, 0, sizeof(wp.portalAfter) );
+	for ( i = MAX_CLIENTS; i < level.num_entities; ++i ) {
+		const gentity_t *trigger = &g_entities[i];
+		if ( !trigger->inuse || trigger->s.eType != ET_TELEPORT_TRIGGER ||
+			 !trigger->target || (trigger->spawnflags & 1) ) continue;
+		for ( j = 0; j < wp.count; ++j ) {
+			vec3_t mins, maxs;
+			VectorAdd(wp.point[j], wpMins, mins);
+			VectorAdd(wp.point[j], wpMaxs, maxs);
+			if ( !trap_EntityContact(mins, maxs, trigger) ) continue;
+			for ( k = MAX_CLIENTS; k < level.num_entities; ++k ) {
+				const gentity_t *dest = &g_entities[k];
+				if ( dest->inuse && dest->targetname && !Q_stricmp(trigger->target, dest->targetname) &&
+					 DistanceSquared(dest->s.origin, wp.point[(j+1) % wp.count]) < 16*16 ) {
+					wp.portalAfter[j] = qtrue;
+					break;
+				}
+			}
+		}
+	}
+}
+
 static void WP_Measure( void ) {
 	int i;
+	wp.portalCount = 0;
 	wp.along[0] = 0;
 	for ( i = 0; i < wp.count; ++i ) {
-		wp.along[i + 1] = wp.along[i] + Distance( wp.point[i], wp.point[( i + 1 ) % wp.count] );
+		wp.along[i + 1] = wp.along[i];
+		if ( wp.portalAfter[i] ) wp.portalNode[wp.portalCount++] = i;
+		else wp.along[i+1] += Distance(wp.point[i], wp.point[(i+1) % wp.count]);
 	}
 	wp.length = wp.along[wp.count];
+}
+
+static int WP_CrossedPortal( float from, float to ) {
+	int i;
+	for ( i = 0; i < wp.portalCount; ++i ) {
+		const float distance = wp.along[wp.portalNode[i]];
+		const float at = distance == wp.length ? 0 : distance;
+		if ( from <= to ? from < at && at <= to : at > from || at <= to ) return wp.portalNode[i] + 1;
+	}
+	return 0;
+}
+
+qboolean G_WarpathEscortEntry( const gentity_t *point, const vec3_t previousGoal, const vec3_t origin, vec3_t entry ) {
+	const float *entrance, *exit;
+	float distance2;
+	if ( !wp.ready || !point || point != wp.flag || level.time >= wp.escortUntil ) return qfalse;
+	entrance = wp.point[wp.escortNode];
+	exit = wp.point[(wp.escortNode + 1) % wp.count];
+	distance2 = DistanceSquared(origin, entrance);
+	if ( distance2 > Square(point->count) || distance2 >= DistanceSquared(origin, exit) ||
+		 DistanceSquared(previousGoal, entrance) > Square(point->count) ) return qfalse;
+	if ( entry ) VectorCopy(entrance, entry);
+	return qtrue;
 }
 
 // position and direction at a distance along the loop
@@ -146,7 +201,8 @@ static void WP_Simplify( int limit ) {
 		for ( i = 0; i < wp.count; ++i ) {
 			const float *prev = n ? wp.point[n - 1] : wp.point[wp.count - 1];
 			const float *next = wp.point[( i + 1 ) % wp.count];
-			if ( i && WP_Off( wp.point[i], prev, next ) < tolerance && Distance( prev, next ) < 512 ) continue;
+			if ( i && !wp.portalAfter[i] && !wp.portalAfter[i-1] && WP_Off( wp.point[i], prev, next ) < tolerance && Distance( prev, next ) < 512 ) continue;
+			wp.portalAfter[n] = wp.portalAfter[i];
 			VectorCopy( wp.point[i], wp.point[n] );
 			++n;
 		}
@@ -438,10 +494,11 @@ static void WP_SendState( int clientNum ) {
 	char message[MAX_STRING_CHARS];
 	int i, first;
 	for ( first = 0; first < wp.count; first += WP_CHUNK ) {
-		int used = Com_sprintf( message, sizeof( message ), "warpath_path %i %i", first, wp.count );
+		int used = Com_sprintf( message, sizeof( message ), "%s %i %i", wp.portalCount ? "warpath_portalpath" : "warpath_path", first, wp.count );
 		for ( i = first; i < wp.count && i < first + WP_CHUNK; ++i ) {
 			used += Com_sprintf( message + used, sizeof( message ) - used, " %i %i %i",
 				(int)wp.point[i][0], (int)wp.point[i][1], (int)wp.point[i][2] );
+			if ( wp.portalCount ) used += Com_sprintf(message+used, sizeof(message)-used, " %i", (int)wp.portalAfter[i]);
 		}
 		G_FnQLExtSend( clientNum, FNQL_EXT_AFTERLIVE, message );
 	}
@@ -604,6 +661,7 @@ void G_WarpathClientLeft( gentity_t *ent ) {
 
 static void WP_Ready( void ) {
 	vec3_t pos, dir;
+	WP_FindPortals();
 	WP_Simplify( WP_MAX_POINTS );
 	WP_Measure();
 	wp.ready = wp.length > 256;
@@ -611,7 +669,9 @@ static void WP_Ready( void ) {
 		G_Printf( S_COLOR_YELLOW "Warpath: the %s path of %s is too short (%.0f u)\n", wp.source, g_mapname.string, wp.length );
 		return;
 	}
+	if ( wp.portalCount ) G_Printf("Warpath: %i directed portal transitions\n", wp.portalCount);
 	wp.distance = 0;
+	wp.escortUntil = 0;
 	WP_At( 0, pos, dir );
 	if ( !wp.flag ) {
 		pos[2] -= WP_FLAG_DROP;
@@ -648,7 +708,7 @@ void G_InitWarpath( void ) {
 
 void G_RunWarpath( void ) {
 	vec3_t pos, dir, velocity;
-	float speed;
+	float speed, previous, oldRune, newRune;
 	int i;
 
 	if ( !wp.active ) return;
@@ -665,6 +725,7 @@ void G_RunWarpath( void ) {
 	}
 
 	// the capture point and the rune half a lap ahead of it
+	previous = wp.distance;
 	speed = wp.length / ( g_warpathLapTime.value > 10 ? g_warpathLapTime.value : 10 );
 	if ( !level.intermissiontime && !level.intermissionQueued && !level.timeoutStartTime ) {
 		wp.distance = fmodf( wp.distance + speed * level.msec * 0.001f, wp.length );
@@ -672,6 +733,12 @@ void G_RunWarpath( void ) {
 		speed = 0;
 	}
 	if ( wp.flag && wp.flag->inuse ) {
+		int crossed = WP_CrossedPortal(previous, wp.distance);
+		if ( crossed ) {
+			wp.flag->s.eFlags ^= EF_TELEPORT_BIT;
+			wp.escortNode = crossed - 1;
+			wp.escortUntil = level.time + 4000;
+		}
 		WP_At( wp.distance, pos, dir );
 		pos[2] -= WP_FLAG_DROP;
 		VectorScale( dir, speed, velocity );
@@ -683,7 +750,10 @@ void G_RunWarpath( void ) {
 		VectorCopy( pos, wp.flag->r.currentOrigin );
 		trap_LinkEntity( wp.flag );
 	}
-	WP_At( wp.distance + wp.length * 0.5f, pos, dir );
+	oldRune = fmodf(previous + wp.length*0.5f, wp.length);
+	newRune = fmodf(wp.distance + wp.length*0.5f, wp.length);
+	if ( wp.runeState == RUNE_PATH && WP_CrossedPortal(oldRune, newRune) ) wp.rune->s.eFlags ^= EF_TELEPORT_BIT;
+	WP_At( newRune, pos, dir );
 	VectorScale( dir, speed, velocity );
 	WP_RunRune( pos, velocity );
 

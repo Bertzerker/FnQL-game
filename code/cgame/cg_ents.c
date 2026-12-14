@@ -154,7 +154,7 @@ static void CG_General( const centity_t *cent ) {
 	const entityState_t	*s1;
 
 	s1 = &cent->currentState;
-	if (cg.afterlivePeekerNum && s1->number == cg.afterlivePeekerNum) return;
+	if (cg.afterlivePeekerNum && s1->number == cg.afterlivePeekerNum && !cg.peekerBodyView) return;
 	if (CG_DrawRacePoint(cent)) return;
 	if (CG_DrawDomPoint(cent)) return;
 
@@ -306,11 +306,15 @@ static void CG_Item( centity_t *cent ) {
 	if ( CG_ItemHiddenInGametype( item, cgs.gametype ) ) {
 		return;
 	}
-	if ( cg_simpleItems.integer && item->giType != IT_TEAM ) {
+	if ( CG_SimpleItemShouldDrawSprite( item, cg_simpleItems.integer, cg_simpleFlags.integer ) ) {
 		// retail 0x10016cbe: see cg_itempresentation.c
 		qboolean	bobs;
 		float		lift;
+		float		scale;
+		float		effRadius;
 
+		scale = ( item->giType == IT_TEAM ) ? cg_flagScale.value : cg_simpleItemsScale.value;
+		effRadius = CG_SimpleItemEffectiveRadius( (float)cg_simpleItemsRadius.integer, scale );
 		lift = CG_SimpleItemLift( item, cg_simpleItemsBob.integer, cg_simpleItemsHeightOffset.integer, cg.time, &bobs );
 		memset( &ent, 0, sizeof( ent ) );
 		ent.reType = RT_SPRITE;
@@ -320,8 +324,8 @@ static void CG_Item( centity_t *cent ) {
 			cent->lerpOrigin[2] = ent.origin[2];
 			VectorCopy( ent.origin, ent.oldorigin );
 		}
-		ent.origin[2] += cg_simpleItemsRadius.value - 15.0f;
-		ent.radius = (float)cg_simpleItemsRadius.integer;
+		ent.origin[2] += effRadius - 15.0f;
+		ent.radius = effRadius;
 		ent.customShader = cg_items[es->modelindex].icon_df;
 		ent.shaderRGBA[0] = 255;
 		ent.shaderRGBA[1] = 255;
@@ -453,6 +457,17 @@ static void CG_Item( centity_t *cent ) {
 		ent.nonNormalizedAxes = qtrue;
 	}
 #endif
+
+	if ( item->giType == IT_TEAM &&
+		( item->giTag == PW_REDFLAG || item->giTag == PW_BLUEFLAG || item->giTag == PW_NEUTRALFLAG ) ) {
+		float flagScale = CG_ClampWorldIconScale( cg_flagScale.value );
+		if ( flagScale != 1.0f ) {
+			VectorScale( ent.axis[0], flagScale, ent.axis[0] );
+			VectorScale( ent.axis[1], flagScale, ent.axis[1] );
+			VectorScale( ent.axis[2], flagScale, ent.axis[2] );
+			ent.nonNormalizedAxes = qtrue;
+		}
+	}
 
 	// add to refresh list
 	trap_R_AddRefEntityToScene(&ent);
@@ -1333,7 +1348,7 @@ void CG_AddPacketEntities( void ) {
 	// generate and add the entity from the playerstate
 	ps = &cg.predictedPlayerState;
 	BG_PlayerStateToEntityState( ps, &cg.predictedPlayerEntity.currentState, qfalse );
-	if ( cg.afterlivePeekerNum ) cg.predictedPlayerEntity.currentState.powerups |= 1 << PW_INVIS;
+	if ( cg.afterlivePeekerNum && !cg.peekerBodyView ) cg.predictedPlayerEntity.currentState.powerups |= 1 << PW_INVIS;
 	CG_AddCEntity( &cg.predictedPlayerEntity );
 
 	// lerp the non-predicted value for lightning gun origins

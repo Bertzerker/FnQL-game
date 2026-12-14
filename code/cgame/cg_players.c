@@ -338,6 +338,8 @@ static qboolean QDECL CG_TryPlayerFile( char *filename, int length, const char *
 CG_FindClientModelFile
 ==========================
 */
+static qboolean CG_IsPaletteSkin(const char *skin);
+
 static qboolean	CG_FindClientModelFile( char *filename, int length, clientInfo_t *ci, const char *teamName, const char *modelName, const char *skinName, const char *base, const char *ext ) {
 	char *team, *charactersFolder;
 	int i;
@@ -367,7 +369,7 @@ static qboolean	CG_FindClientModelFile( char *filename, int length, clientInfo_t
 	while (1) {
 		for ( i = 0; i < 2; i++ ) {
 			const char *prefix = (i == 0 && teamName) ? teamName : "";
-			const char *suffix = cgs.gametype >= GT_TEAM ? team : skinName;
+			const char *suffix = cgs.gametype >= GT_TEAM && !(cgs.qcActive && CG_IsPaletteSkin(skinName)) ? team : skinName;
 			if ( CG_TryPlayerFile( filename, length, "models/players/%s%s/%s%s_%s_%s.%s",
 					charactersFolder, modelName, prefix, base, skinName, team, ext ) ||
 				 CG_TryPlayerFile( filename, length, "models/players/%s%s/%s%s_%s.%s",
@@ -433,7 +435,7 @@ static qboolean	CG_FindClientHeadFile( char *filename, int length, clientInfo_t 
 	while (1) {
 		for ( i = 0; i < 2; i++ ) {
 			const char *prefix = (i == 0 && teamName) ? teamName : "";
-			const char *suffix = cgs.gametype >= GT_TEAM ? team : headSkinName;
+			const char *suffix = cgs.gametype >= GT_TEAM && !(cgs.qcActive && CG_IsPaletteSkin(headSkinName)) ? team : headSkinName;
 			if ( CG_TryPlayerFile( filename, length, "models/players/%s%s/%s/%s%s_%s.%s",
 					headsFolder, headModelName, headSkinName, prefix, base, team, ext ) ||
 				 CG_TryPlayerFile( filename, length, "models/players/%s%s/%s%s_%s.%s",
@@ -618,6 +620,15 @@ static qboolean CG_RegisterClientModelMedia( clientInfo_t *ci, const char *model
 		ci->modelIcon = trap_R_RegisterShaderNoMip( filename );
 	}
 
+	/* IQM outfits share the champion portrait. A missing per-outfit scoreboard
+	 * icon must not discard the body, head, animations and skins just loaded. */
+	if (!ci->modelIcon && cgs.qcActive && CG_IsPaletteSkin(skinName)) {
+		static const char *const extensions[] = { "skin", "png", "tga" };
+		int i;
+		for (i = 0; i < ARRAY_LEN(extensions) && !ci->modelIcon; i++)
+			if (CG_FindClientHeadFile(filename, sizeof(filename), ci, "", headName, "default", "icon", extensions[i]))
+				ci->modelIcon = trap_R_RegisterShaderNoMip(filename);
+	}
 	if ( !ci->modelIcon ) {
 		return qfalse;
 	}
@@ -662,147 +673,221 @@ static qboolean CG_RegisterClientModelname( clientInfo_t *ci, const char *modelN
 }
 
 
-typedef struct {
-	const char *champion, *stock, *model, *marker;
-	qhandle_t *releaseUpper;
-} cgChampionRig_t;
-
-static const cgChampionRig_t cgChampionRigs[] = {
-	{ "qc_nyx", "mynx", "iqm_nyw_rig", "ghost.cfg", &cgs.media.nyxReleaseUpper },
-	{ "qc_doom_slayer", "doom", "iqm_dsw_rig", "berserk.cfg", NULL },
-	{ "qc_keel", "keel", "iqm_kew_rig", "grenades.cfg", &cgs.media.keelReleaseUpper },
-	{ "qc_death_knight", NULL, "iqm_dkw_rig", "flame.cfg", &cgs.media.deathKnightReleaseUpper },
-	{ "qc_athena", NULL, "iqm_atw_rig", "hook.iqm", &cgs.media.athenaReleaseUpper },
-	{ "qc_strogg", NULL, "iqm_stw_rig", "pilot.cfg", &cgs.media.stroggReleaseUpper },
-	{ "qc_eisen", NULL, "iqm_eiw_rig", "sentry.cfg", &cgs.media.eisenReleaseUpper },
-	{ "qc_galena", NULL, "iqm_gaw_rig", "totem.cfg", &cgs.media.galenaReleaseUpper },
-	{ "qc_sorlag", "sorlag", "iqm_sow_rig", "acid.cfg", &cgs.media.sorlagReleaseUpper },
-	{ "qc_slash", "slash", "iqm_slw_rig", "trail.cfg", &cgs.media.slashReleaseUpper },
-	{ "qc_scalebearer", "tankjr", "iqm_sbw_rig", "rush.cfg", &cgs.media.scalebearerReleaseUpper },
-	{ "qc_visor", "visor", "iqm_viw_rig", "sight.cfg", &cgs.media.visorReleaseUpper },
-	{ "qc_anarki", "anarki", "iqm_anw_rig", "injection.cfg", &cgs.media.anarkiReleaseUpper },
-	{ "qc_ranger", "ranger", "iqm_rnw_rig", "orb-poses.cfg", &cgs.media.rangerReleaseUpper },
-	{ "qc_clutch", NULL, "iqm_clw_rig", "upper.iqm", &cgs.media.clutchReleaseUpper },
-	{ "qc_bj", NULL, "iqm_bjw_rig", "upper.iqm", &cgs.media.bjReleaseUpper },
-};
-
-static const cgChampionRig_t *CG_FindChampionRig( const char *name ) {
-	int i;
-	for ( i = 0; i < ARRAY_LEN(cgChampionRigs); i++ ) {
-		const cgChampionRig_t *rig = &cgChampionRigs[i];
-		if ( !Q_stricmp(name, rig->champion) || (rig->stock && !Q_stricmp(name, rig->stock)) )
-			return rig;
-	}
-	return NULL;
-}
-
-typedef struct {
-	int count;
-	sfxHandle_t handles[16];
-	qboolean loaded;
-} qcSoundPool_t;
-
-static qcSoundPool_t qcSounds[ARRAY_LEN(cgChampionRigs)][QCS_COUNT];
-static unsigned athenaVoiceDuration[ARRAY_LEN(qcSounds[0][0].handles)];
-static struct {
-	unsigned started, duration;
-} athenaVoice[MAX_CLIENTS];
-static const char *const qcCueNames[QCS_COUNT] = {
-	"step", "step_mp", "land", "land_mp", "jump", "jump_mp", "airjump",
-	"death", "pain25", "pain50", "pain75", "pain100", "voice"
-};
-
-void CG_ResetQCActionSounds( void ) {
-	memset(qcSounds, 0, sizeof(qcSounds));
-	memset(athenaVoice, 0, sizeof(athenaVoice));
-	memset(athenaVoiceDuration, 0, sizeof(athenaVoiceDuration));
-}
-
-static unsigned CG_WaveU32( const byte *p ) {
-	return p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
-}
-
-// The mixer has no duration query. Read the mounted PCM file once so a
-// replacement voice pack gets the same protection as the original clips.
-static unsigned CG_PCMVoiceDuration( const char *path ) {
-	fileHandle_t file = 0;
-	byte header[12];
-	unsigned bytesPerSecond = 0, duration = 0;
-	int remaining = trap_FS_FOpenFile(path, &file, FS_READ);
-	if (!file) return 0;
-	if (remaining >= 12) {
-		trap_FS_Read(header, 12, file);
-		remaining -= 12;
-		if (memcmp(header, "RIFF", 4) || memcmp(header + 8, "WAVE", 4)) remaining = 0;
-	}
-	while (remaining >= 8) {
-		unsigned size, skip;
-		trap_FS_Read(header, 8, file);
-		remaining -= 8;
-		size = CG_WaveU32(header + 4);
-		if (size > (unsigned)remaining) break;
-		if (!memcmp(header, "data", 4) && bytesPerSecond) {
-			duration = (unsigned)(((unsigned long long)size * 1000 + bytesPerSecond - 1) / bytesPerSecond);
-			break;
-		}
-		skip = size + (size & 1);
-		if (skip > (unsigned)remaining) break;
-		remaining -= skip;
-		if (!memcmp(header, "fmt ", 4) && size >= 16) {
-			trap_FS_Read(header, 12, file);
-			if (header[0] != 1 || header[1] != 0) break;
-			bytesPerSecond = CG_WaveU32(header + 8);
-			skip -= 12;
-		}
-		if (skip) trap_FS_Seek(file, skip, FS_SEEK_CUR);
-	}
-	trap_FS_FCloseFile(file);
-	return duration;
-}
-
-sfxHandle_t CG_QCActionSound( int slot, qcActionSound_t cue ) {
-	const cgChampionRig_t *rig;
-	qcSoundPool_t *pool;
-	char model[MAX_QPATH], path[MAX_QPATH], *skin;
-	qboolean hookVoice;
-	int i;
-	if (!cgs.qcActive || (unsigned)slot >= MAX_CLIENTS) return 0;
-	Q_strncpyz(model, Info_ValueForKey(CG_ConfigString(CS_PLAYERS + slot), "model"), sizeof(model));
-	skin = strchr(model, '/');
-	if (skin) *skin = 0;
-	rig = CG_FindChampionRig(model);
-	if (!rig) return 0;
-	hookVoice = cue == QCS_VOICE && !strcmp(rig->champion, "qc_athena");
-	if (hookVoice && (unsigned)trap_Milliseconds() - athenaVoice[slot].started < athenaVoice[slot].duration)
-		return 0;
-	if (slot != cg.predictedPlayerState.clientNum && (cue == QCS_STEP || cue == QCS_LAND || cue == QCS_JUMP)) {
-		sfxHandle_t remote = CG_QCActionSound(slot, (qcActionSound_t)(cue + 1));
-		if (remote) return remote;
-	}
-	pool = &qcSounds[rig - cgChampionRigs][cue];
-	if (!pool->loaded) {
-		pool->loaded = qtrue;
-		for (i = 0; i < ARRAY_LEN(pool->handles); ++i) {
-			Com_sprintf(path, sizeof(path), "sound/qc/%s/%s%i.wav", rig->champion + 3, qcCueNames[cue], i + 1);
-			if (trap_FS_FOpenFile(path, NULL, FS_READ) <= 0) break;
-			pool->handles[i] = trap_S_RegisterSound(path, qfalse);
-			if (hookVoice) athenaVoiceDuration[i] = CG_PCMVoiceDuration(path);
-			pool->count++;
-		}
-	}
-	if (!pool->count) return 0;
-	i = rand() % pool->count;
-	if (hookVoice && pool->handles[i]) {
-		athenaVoice[slot].started = (unsigned)trap_Milliseconds();
-		athenaVoice[slot].duration = athenaVoiceDuration[i];
-	}
-	if (cg_debugEvents.integer > 1)
-		CG_Printf("QC action %i %s %s%i\n", slot, rig->champion, qcCueNames[cue], i + 1);
-	return pool->handles[i];
-}
-
 static qboolean CG_RigHasFile( const cgChampionRig_t *rig, const char *file ) {
 	return trap_FS_FOpenFile(va("models/players/%s/%s", rig->model, file), NULL, FS_READ) > 0;
+}
+
+static void CG_RegisterFlameSword( const cgChampionRig_t *rig ) {
+	qhandle_t *sword = cgs.media.deathKnightFlameSword;
+	orientation_t *mount = &cgs.media.deathKnightFlameSwordMount;
+	char text[128], *cursor = text;
+	fileHandle_t file;
+	int length;
+	vec3_t grip, angles;
+
+	sword[0] = CG_RigHasFile(rig, "flame_sword.iqm") ?
+		trap_R_RegisterModel(va("models/players/%s/flame_sword.iqm", rig->model)) : 0;
+	sword[1] = CG_RigHasFile(rig, "flame_sword_fp.iqm") ?
+		trap_R_RegisterModel(va("models/players/%s/flame_sword_fp.iqm", rig->model)) : 0;
+	if ( !sword[1] ) sword[1] = sword[0];
+	cgs.media.deathKnightFlameSwordSkin = CG_RigHasFile(rig, "flame_sword.skin") ?
+		trap_R_RegisterSkin(va("models/players/%s/flame_sword.skin", rig->model)) : 0;
+	AxisClear(mount->axis);
+	VectorClear(mount->origin);
+
+	length = trap_FS_FOpenFile(va("models/players/%s/flame_sword_mount.cfg", rig->model), &file, FS_READ);
+	if ( !file ) return;
+	if ( length > 0 && length < sizeof(text) ) trap_FS_Read(text, length, file);
+	trap_FS_FCloseFile(file);
+	if ( length <= 0 || length >= sizeof(text) ) return;
+	text[length] = '\0';
+	if ( Q_stricmp(COM_Parse(&cursor), "mount1") ) return;
+	for (int i = 0; i < 6; ++i) {
+		const char *token = COM_Parse(&cursor);
+		char *end;
+		const float value = strtof(token, &end);
+		if ( token == end || *end || !(fabsf(value) <= 360.0f) ) return;
+		if ( i < 3 ) grip[i] = value;
+		else angles[i - 3] = value;
+	}
+	VectorCopy(grip, mount->origin);
+	AnglesToAxis(angles, mount->axis);
+}
+
+enum { QCPOSE_IDLE, QCPOSE_FIRE, QCPOSE_DROP, QCPOSE_RAISE };
+enum { DUAL_IDLE, DUAL_RIGHT, DUAL_LEFT, DUAL_DROP, DUAL_RAISE, DUAL_CROUCH };
+enum { QC_FLAME_KEYS = 17, QC_FLAME_TIME = 400 };
+
+static void CG_ReadQCPoseClips(const cgChampionRig_t *rig, clientInfo_t *ci) {
+	fileHandle_t file;
+	char text[2048], *cursor = text;
+	int len = trap_FS_FOpenFile(va("models/players/%s/qc_pose_clips.cfg",rig->model), &file, FS_READ);
+	memset(ci->qcPoseModel, 0, sizeof(ci->qcPoseModel));
+	ci->qcAcidHead = 0;
+	ci->qcGhostArms = 0;
+	memset(ci->qcAcidFirst, 0, sizeof(ci->qcAcidFirst));
+	memset(ci->qcTotemFirst, 0, sizeof(ci->qcTotemFirst));
+	memset(ci->qcSentryFirst, 0, sizeof(ci->qcSentryFirst));
+	memset(ci->qcSwarmFirst, 0, sizeof(ci->qcSwarmFirst));
+	memset(ci->qcInjectFirst, 0, sizeof(ci->qcInjectFirst));
+	memset(ci->qcTrailFirst, 0, sizeof(ci->qcTrailFirst));
+	memset(ci->qcClutchFirst, 0, sizeof(ci->qcClutchFirst));
+	memset(ci->qcRushFirst, 0, sizeof(ci->qcRushFirst));
+	memset(ci->qcPilotFirst, 0, sizeof(ci->qcPilotFirst));
+	memset(ci->qcOrbFirst, 0, sizeof(ci->qcOrbFirst));
+	memset(ci->qcSightFirst, 0, sizeof(ci->qcSightFirst));
+	ci->qcHookAnimated = qfalse;
+	ci->qcDualAnimated = qfalse;
+	ci->qcFlameAnimated = qfalse;
+	memset(ci->qcBerserkFirst, 0, sizeof(ci->qcBerserkFirst));
+	memset(ci->qcFlameFirst, 0, sizeof(ci->qcFlameFirst));
+	memset(ci->qcDualFirst, 0, sizeof(ci->qcDualFirst));
+	if (!file) return;
+	if (len > 0 && len < sizeof(text)) trap_FS_Read(text, len, file);
+	trap_FS_FCloseFile(file);
+	if (len <= 0 || len >= sizeof(text)) return;
+	text[len] = '\0';
+	if (strcmp(COM_Parse(&cursor), "qcposes1")) return;
+	for (int view=0; view<2; ++view) {
+		int next = 0;
+		for (int bank=0; bank<11; ++bank) for (int action=0; action<4; ++action) {
+			int first = atoi(COM_Parse(&cursor)), count = atoi(COM_Parse(&cursor));
+			if (first != next || count < 1 || count > 10000) return;
+			ci->qcPoseClips[view][bank][action].first = first;
+			ci->qcPoseClips[view][bank][action].count = count;
+			next += count;
+		}
+	}
+	ci->qcPoseModel[0] = trap_R_RegisterModel(va("models/players/%s/upper_qc.iqm",rig->model));
+	ci->qcPoseModel[1] = trap_R_RegisterModel(va("models/players/%s/arms_qc.iqm",rig->model));
+	if (!Q_stricmp(rig->champion,"qc_nyx") && CG_RigHasFile(rig,"ghost_arms.iqm"))
+		ci->qcGhostArms = trap_R_RegisterModel(va("models/players/%s/ghost_arms.iqm",rig->model));
+	const qboolean dual = !Q_stricmp(rig->champion,"qc_bj");
+	const qboolean acid = !Q_stricmp(rig->champion,"qc_sorlag");
+	const qboolean totem = !Q_stricmp(rig->champion,"qc_galena");
+	const qboolean orb = !Q_stricmp(rig->champion,"qc_ranger");
+	const qboolean sight = !Q_stricmp(rig->champion,"qc_visor");
+	const qboolean berserk = !Q_stricmp(rig->champion,"qc_doom_slayer");
+	const qboolean sentry = !Q_stricmp(rig->champion,"qc_eisen");
+	const qboolean swarm = !Q_stricmp(rig->champion,"qc_keel");
+	const qboolean rush = !Q_stricmp(rig->champion,"qc_scalebearer");
+	const qboolean pilot = !Q_stricmp(rig->champion,"qc_strogg");
+	const qboolean inject = !Q_stricmp(rig->champion,"qc_anarki");
+	const qboolean trail = !Q_stricmp(rig->champion,"qc_slash");
+	const qboolean clutch = !Q_stricmp(rig->champion,"qc_clutch");
+	if (ci->hasHookGripPose || dual || ci->flamePoseModel || acid || totem || orb || sight || berserk || sentry || swarm || rush || pilot || inject || trail || clutch) {
+		const char *special = dual ? "qc_dual_frames.cfg" :
+			clutch ? "qc_clutch_frames.cfg" :
+			trail ? "qc_trail_frames.cfg" :
+			inject ? "qc_inject_frames.cfg" :
+			pilot ? "qc_pilot_frames.cfg" :
+			rush ? "qc_rush_frames.cfg" :
+			swarm ? "qc_swarm_frames.cfg" :
+			sentry ? "qc_sentry_frames.cfg" :
+			berserk ? "qc_berserk_frames.cfg" :
+			sight ? "qc_sight_frames.cfg" :
+			orb ? "qc_orb_frames.cfg" :
+			totem ? "qc_totem_frames.cfg" :
+			acid ? "qc_acid_frames.cfg" : ci->flamePoseModel ? "qc_flame_frames.cfg" : "qc_hook_frames.cfg";
+		int *specialFirst = dual ? ci->qcDualFirst :
+			clutch ? ci->qcClutchFirst :
+			trail ? ci->qcTrailFirst :
+			inject ? ci->qcInjectFirst :
+			pilot ? ci->qcPilotFirst :
+			rush ? ci->qcRushFirst :
+			swarm ? ci->qcSwarmFirst :
+			sentry ? ci->qcSentryFirst :
+			berserk ? ci->qcBerserkFirst :
+			sight ? ci->qcSightFirst :
+			orb ? ci->qcOrbFirst :
+			totem ? ci->qcTotemFirst :
+			acid ? ci->qcAcidFirst : ci->flamePoseModel ? ci->qcFlameFirst : ci->qcHookFirst;
+		len = trap_FS_FOpenFile(va("models/players/%s/%s",rig->model,special), &file, FS_READ);
+		if (!file) return;
+		if (len > 0 && len < sizeof(text)) trap_FS_Read(text, len, file);
+		trap_FS_FCloseFile(file);
+		if (len <= 0 || len >= sizeof(text)) return;
+		text[len] = '\0';
+		cursor = text;
+		for (int view=0; view<2; ++view) {
+			int first = atoi(COM_Parse(&cursor));
+			if (first == ci->qcPoseClips[view][10][QCPOSE_RAISE].first +
+			             ci->qcPoseClips[view][10][QCPOSE_RAISE].count)
+				specialFirst[view] = first;
+		}
+		if (clutch) {
+			specialFirst[2] = atoi(COM_Parse(&cursor));
+			if (!specialFirst[0] || !specialFirst[1] || specialFirst[2] != 4206 ||
+			    strcmp(COM_Parse(&cursor),"clutch1"))
+				memset(ci->qcClutchFirst,0,sizeof(ci->qcClutchFirst));
+		}
+		if (trail) {
+			specialFirst[2] = atoi(COM_Parse(&cursor));
+			if (!specialFirst[0] || !specialFirst[1] || specialFirst[2] != 4206 ||
+			    strcmp(COM_Parse(&cursor),"trail1"))
+				memset(ci->qcTrailFirst,0,sizeof(ci->qcTrailFirst));
+		}
+		if (pilot) {
+			specialFirst[2] = atoi(COM_Parse(&cursor));
+			if (!specialFirst[0] || !specialFirst[1] || specialFirst[2] <= 0 ||
+			    specialFirst[2] > 65535 - 103 || strcmp(COM_Parse(&cursor),"pilot1"))
+				memset(ci->qcPilotFirst,0,sizeof(ci->qcPilotFirst));
+		}
+		if (rush) {
+			specialFirst[2] = atoi(COM_Parse(&cursor));
+			if (!specialFirst[0] || !specialFirst[1] || specialFirst[2] <= 0 ||
+			    specialFirst[2] > 65535 - 51 || strcmp(COM_Parse(&cursor),"rush1"))
+				memset(ci->qcRushFirst,0,sizeof(ci->qcRushFirst));
+		}
+		if (berserk && (!specialFirst[0] || !specialFirst[1] || strcmp(COM_Parse(&cursor),"berserk1")))
+			memset(ci->qcBerserkFirst,0,sizeof(ci->qcBerserkFirst));
+		if (ci->flamePoseModel && specialFirst[0] && specialFirst[1])
+			ci->qcFlameAnimated = !strcmp(COM_Parse(&cursor),"flame38");
+		if (dual && specialFirst[0] && specialFirst[1] && !strcmp(COM_Parse(&cursor),"dual1")) {
+			for (int view=0; view<2; ++view) {
+				int next = specialFirst[view] + 11 * QC_DUAL_KEYS;
+				for (int bank=0; bank<11; ++bank) for (int action=0; action<6; ++action) {
+					int count = atoi(COM_Parse(&cursor));
+					if (count < 1 || count > 256) return;
+					ci->qcDualClips[view][bank][action].first = next;
+					ci->qcDualClips[view][bank][action].count = count;
+					next += count;
+				}
+			}
+			ci->qcDualAnimated = qtrue;
+		}
+		if (ci->hasHookGripPose && specialFirst[0] && specialFirst[1])
+			ci->qcHookAnimated = CG_RigHasFile(rig,"qc_hook_motion.cfg");
+		if (acid && specialFirst[0] && specialFirst[1] && CG_RigHasFile(rig,"acid_head.iqm"))
+			ci->qcAcidHead = trap_R_RegisterModel(va("models/players/%s/acid_head.iqm",rig->model));
+	}
+}
+
+static void CG_ReadQCGripTicks(const cgChampionRig_t *rig, clientInfo_t *ci) {
+	fileHandle_t file;
+	char text[256], *cursor = text;
+	int ticks[ARRAY_LEN(ci->qcGripTicks)];
+	memset(ci->qcGripTicks, 0, sizeof(ci->qcGripTicks));
+	for (int i=0; i<ARRAY_LEN(ticks); i++) ci->qcGripScale[i]=1;
+	int len = trap_FS_FOpenFile(va("models/players/%s/qc_grips.cfg",rig->model), &file, FS_READ);
+	if (!file) return;
+	if (len > 0 && len < sizeof(text)) trap_FS_Read(text, len, file);
+	trap_FS_FCloseFile(file);
+	if (len <= 0 || len >= sizeof(text)) return;
+	text[len] = '\0';
+	for (int i=0; i<ARRAY_LEN(ticks); i++) {
+		ticks[i] = atoi(COM_Parse(&cursor));
+		if (ticks[i] < 2 || ticks[i] > 10000) return;
+	}
+	memcpy(ci->qcGripTicks,ticks,sizeof(ticks));
+	if (!Q_stricmp(COM_Parse(&cursor),"scale")) {
+		float scales[ARRAY_LEN(ticks)];
+		for (int i=0; i<ARRAY_LEN(scales); i++) {
+			scales[i] = atof(COM_Parse(&cursor));
+			if (!(scales[i] > 0.1f && scales[i] <= 4.0f)) return;
+		}
+		memcpy(ci->qcGripScale,scales,sizeof(scales));
+	}
 }
 
 /* Stock models with a pm skin, plus installed QC champion skins. */
@@ -1037,6 +1122,34 @@ static void CG_CopyClientInfoModel( const clientInfo_t *from, clientInfo_t *to )
 	to->legsSkin = from->legsSkin;
 	to->torsoModel = from->torsoModel;
 	to->torsoSkin = from->torsoSkin;
+	to->hasGripKickPoses = from->hasGripKickPoses;
+	memcpy(to->qcGripTicks, from->qcGripTicks, sizeof(to->qcGripTicks));
+	memcpy(to->qcGripScale, from->qcGripScale, sizeof(to->qcGripScale));
+	memcpy(to->qcPoseModel, from->qcPoseModel, sizeof(to->qcPoseModel));
+	to->sharedAirTracks = from->sharedAirTracks;
+	to->connectedBody = from->connectedBody;
+	memcpy(to->qcPoseClips, from->qcPoseClips, sizeof(to->qcPoseClips));
+	memcpy(to->qcHookFirst, from->qcHookFirst, sizeof(to->qcHookFirst));
+	memcpy(to->qcDualFirst, from->qcDualFirst, sizeof(to->qcDualFirst));
+	memcpy(to->qcDualClips, from->qcDualClips, sizeof(to->qcDualClips));
+	to->qcDualAnimated = from->qcDualAnimated;
+	memcpy(to->qcFlameFirst, from->qcFlameFirst, sizeof(to->qcFlameFirst));
+	to->qcFlameAnimated = from->qcFlameAnimated;
+	memcpy(to->qcBerserkFirst,from->qcBerserkFirst,sizeof(to->qcBerserkFirst));
+	memcpy(to->qcAcidFirst, from->qcAcidFirst, sizeof(to->qcAcidFirst));
+	memcpy(to->qcTotemFirst, from->qcTotemFirst, sizeof(to->qcTotemFirst));
+	memcpy(to->qcSentryFirst, from->qcSentryFirst, sizeof(to->qcSentryFirst));
+	memcpy(to->qcSwarmFirst, from->qcSwarmFirst, sizeof(to->qcSwarmFirst));
+	memcpy(to->qcInjectFirst, from->qcInjectFirst, sizeof(to->qcInjectFirst));
+	memcpy(to->qcTrailFirst, from->qcTrailFirst, sizeof(to->qcTrailFirst));
+	memcpy(to->qcClutchFirst, from->qcClutchFirst, sizeof(to->qcClutchFirst));
+	memcpy(to->qcRushFirst, from->qcRushFirst, sizeof(to->qcRushFirst));
+	memcpy(to->qcPilotFirst, from->qcPilotFirst, sizeof(to->qcPilotFirst));
+	memcpy(to->qcOrbFirst, from->qcOrbFirst, sizeof(to->qcOrbFirst));
+	memcpy(to->qcSightFirst, from->qcSightFirst, sizeof(to->qcSightFirst));
+	to->qcHookAnimated = from->qcHookAnimated;
+	to->qcAcidHead = from->qcAcidHead;
+	to->qcGhostArms = from->qcGhostArms;
 	to->headModel = from->headModel;
 	to->headSkin = from->headSkin;
 	to->modelIcon = from->modelIcon;
@@ -1185,21 +1298,29 @@ static qboolean CG_SelectQCViewerSkin( clientInfo_t *info, const char *source, t
 	const char *legacyModel, *legacyColors;
 	char *suffix;
 	const cgChampionRig_t *rig;
-	qboolean teammate = cgs.gametype >= GT_TEAM && myTeam == info->team;
-	int mode = teammate ? cg_qcTeamBright.integer : cg_qcEnemyBright.integer;
+	// A free camera has no allegiance. Give it a stable blue-team / red-enemy
+	// palette until it follows someone or the viewer joins a team.
+	team_t paletteTeam = myTeam == TEAM_SPECTATOR ? TEAM_BLUE : myTeam;
+	qboolean teammate = cgs.gametype >= GT_TEAM && paletteTeam == info->team;
+	const char *legacyMode = teammate ? cg_qcTeamBright.string : cg_qcEnemyBright.string;
 	Q_strncpyz(model, source, modelSize);
 	suffix = strchr(model, '/');
 	if ( suffix ) *suffix++ = '\0';
 	rig = CG_FindChampionRig(model);
 	if ( !rig ) return qfalse;
 	Q_strncpyz(skin, suffix && *suffix ? suffix : "default", skinSize);
+	if (!Q_stricmp(skin, "sport")) Q_strncpyz(skin, "default", skinSize);
 	if ( !applyBright ) return qtrue;
 
 	choice = teammate ? cg_forceTeamSkin.string : cg_forceEnemySkin.string;
 	forcedModel = teammate ? cg_forceTeamModel.string : cg_forceEnemyModel.string;
+	if ( !*choice && (slash = strchr(forcedModel, '/')) != NULL ) choice = slash + 1;
+	if ( !Q_stricmp(choice, "default") || !Q_stricmp(choice, "sport") ) return qtrue;
+	if ( !*choice && !strcmp(legacyMode, "0") ) return qtrue;
+	if ( !*choice && !strcmp(legacyMode, "1") ) choice = "bright";
 	// Old configs can request the champion's pm skin with palette indices.
 	legacyModel = teammate ? cg_teamModel.string : cg_enemyModel.string;
-	if ( mode < 0 && !*choice && !*forcedModel && !Q_stricmp(legacyModel, PM_SKIN) ) {
+	if ( !*choice && !*forcedModel && !Q_stricmp(legacyModel, PM_SKIN) ) {
 		if ( CG_RigHasFile(rig, "head_pm.skin") ) {
 			Q_strncpyz(skin, PM_SKIN, skinSize);
 			if ( setColor ) {
@@ -1210,10 +1331,10 @@ static qboolean CG_SelectQCViewerSkin( clientInfo_t *info, const char *source, t
 		}
 		return qtrue;
 	}
-	if ( !*choice && (slash = strchr(forcedModel, '/')) != NULL ) choice = slash + 1;
-	if ( mode == 1 || (mode < 0 && (!Q_stricmp(choice, "bright") || !Q_stricmp(choice, PM_SKIN))) ) {
-		if ( CG_RigHasFile(rig, "head_pm.skin") ) {
-			Q_strncpyz(skin, PM_SKIN, skinSize);
+	if ( !Q_stricmp(choice, "bright") || !Q_stricmp(choice, PM_SKIN) || !Q_stricmp(choice, "fullbright") ) {
+		const char *outfit = !Q_stricmp(choice, PM_SKIN) ? "bright" : choice;
+		if ( CG_RigHasFile(rig, va("head_%s.skin", outfit)) ) {
+			Q_strncpyz(skin, outfit, skinSize);
 			info->coloredSkin = qtrue;
 			info->qcBrightSide = teammate ? QC_BRIGHT_TEAM : QC_BRIGHT_ENEMY;
 		}
@@ -1256,7 +1377,8 @@ static void CG_SetSkinAndModel( clientInfo_t *newInfo,
 	}
 
 	if ( cgs.qcActive && CG_SelectQCViewerSkin(newInfo, infomodel, myTeam,
-			myTeam != TEAM_SPECTATOR && team != TEAM_SPECTATOR && clientNum != myClientNum,
+			team != TEAM_SPECTATOR && clientNum != myClientNum &&
+				(myTeam != TEAM_SPECTATOR || cgs.gametype >= GT_TEAM),
 			setColor, modelName, modelNameSize, skinName, skinNameSize) ) return;
 
 	if ( cg_forceModel.integer || cg_enemyModel.string[0] || cg_teamModel.string[0] )
@@ -1440,14 +1562,15 @@ static vmCvar_t localPalette;
 static qboolean useLocalPalette;
 
 static qboolean CG_IsPaletteSkin(const char *skin) {
-	return !Q_stricmp(skin, "color") || !Q_stricmp(skin, "sport") || !Q_stricmp(skin, "fullbright");
+	return !Q_stricmp(skin, "color") ||
+		!Q_stricmp(skin, "bright") || !Q_stricmp(skin, "fullbright");
 }
 
 static void CG_ApplyChampionRig( clientInfo_t *ci ) {
 	const cgChampionRig_t *rig = CG_FindChampionRig(ci->modelName);
 	if ( !rig || !CG_RigHasFile(rig, rig->marker) )
 		return;
-	if ( Q_stricmp(ci->skinName, "default") &&
+	if ( Q_stricmp(ci->skinName, "default") && !CG_IsPaletteSkin(ci->skinName) &&
 		(Q_stricmp(ci->skinName, PM_SKIN) || !CG_RigHasFile(rig, "head_pm.skin")) )
 		return;
 
@@ -1460,13 +1583,21 @@ static void CG_ApplyChampionRig( clientInfo_t *ci ) {
 	ci->pilotPoseModel = !Q_stricmp(rig->champion, "qc_strogg");
 	ci->pilotKneelModel = ci->pilotPoseModel && CG_RigHasFile(rig, "pilot_kneel.cfg");
 	ci->hasGripKickPoses = CG_RigHasFile(rig, "grip_kick_218.cfg");
+	ci->sharedAirTracks = CG_RigHasFile(rig, "shared_air.cfg");
+	ci->connectedBody = CG_RigHasFile(rig, "connected_body.cfg");
 	ci->hasHookGripPose = !Q_stricmp(rig->champion,"qc_athena") && CG_RigHasFile(rig,"hook_grip_215.cfg");
+	if (ci->hasGripKickPoses) {
+		CG_ReadQCGripTicks(rig, ci);
+		CG_ReadQCPoseClips(rig, ci);
+	}
 	ci->sentryPoseModel = !Q_stricmp(rig->champion, "qc_eisen");
 	ci->totemPoseModel = !Q_stricmp(rig->champion, "qc_galena");
 	ci->acidPoseModel = !Q_stricmp(rig->champion, "qc_sorlag");
 	ci->trailPoseModel = !Q_stricmp(rig->champion, "qc_slash");
 	ci->rushPoseModel = !Q_stricmp(rig->champion, "qc_scalebearer");
 	ci->sightPoseModel = !Q_stricmp(rig->champion, "qc_visor");
+
+	if ( ci->flamePoseModel ) CG_RegisterFlameSword(rig);
 
 	if ( !Q_stricmp(rig->champion, "qc_athena") ) {
 		cgs.media.athenaHook = trap_R_RegisterModel("models/players/iqm_atw_rig/hook.iqm");
@@ -1479,6 +1610,17 @@ static void CG_ApplyChampionRig( clientInfo_t *ci ) {
 	if ( !Q_stricmp(ci->headModelName, ci->modelName) )
 		Q_strncpyz(ci->headModelName, rig->model, sizeof(ci->headModelName));
 	Q_strncpyz(ci->modelName, rig->model, sizeof(ci->modelName));
+}
+
+team_t CG_ViewerTeam( void ) {
+	if ( cg.snap ) {
+		if ( cg.snap->ps.pm_flags & PMF_FOLLOW )
+			return cgs.clientinfo[cg.snap->ps.clientNum].team;
+		return (team_t)cg.snap->ps.persistant[PERS_TEAM];
+	}
+	// Client models are first registered before the first snapshot arrives.
+	const char *team = Info_ValueForKey(CG_ConfigString(CS_PLAYERS + cg.clientNum), "t");
+	return *team ? (team_t)atoi(team) : TEAM_SPECTATOR;
 }
 
 void CG_NewClientInfo( int clientNum ) {
@@ -1503,7 +1645,10 @@ void CG_NewClientInfo( int clientNum ) {
 		return;	// player just left
 	}
 
-	if ( cg.snap ) {
+	if ( cgs.qcActive ) {
+		myClientNum = cg.snap ? cg.snap->ps.clientNum : cg.clientNum;
+		myTeam = CG_ViewerTeam();
+	} else if ( cg.snap ) {
 		myClientNum = cg.snap->ps.clientNum;
 		myTeam = cgs.clientinfo[ myClientNum ].team;
 	} else {
@@ -1512,7 +1657,7 @@ void CG_NewClientInfo( int clientNum ) {
 	}
 
 	// "join" team if spectating
-	if ( myTeam == TEAM_SPECTATOR && cg.snap ) {
+	if ( !cgs.qcActive && myTeam == TEAM_SPECTATOR && cg.snap ) {
 		myTeam = cg.snap->ps.persistant[ PERS_TEAM ];
 	}
 
@@ -1605,21 +1750,23 @@ void CG_NewClientInfo( int clientNum ) {
 	CG_SetSkinAndModel( &newInfo, ci, v, allowNativeModel, clientNum, myClientNum, myTeam, qfalse, 
 		newInfo.headModelName, sizeof( newInfo.headModelName ),	newInfo.headSkinName, sizeof( newInfo.headSkinName ) );
 
-	if ( cgs.qcActive )
-		CG_ApplyChampionRig(&newInfo);
-
 	if (clientNum == cg.clientNum) {
 		useLocalPalette = !cg.demoPlayback && CG_IsPaletteSkin(newInfo.skinName) &&
 			!Q_stricmp(newInfo.headModelName, newInfo.modelName) &&
 			!Q_stricmp(newInfo.headSkinName, newInfo.skinName) &&
 			atoi(Info_ValueForKey(CG_ConfigString(CS_SERVERINFO), "g_afterliveClasses")) &&
 			newInfo.modelName[0] && strspn(newInfo.modelName, "abcdefghijklmnopqrstuvwxyz0123456789_") == strlen(newInfo.modelName);
-		if (useLocalPalette)
-			trap_Cvar_Register(&localPalette, va("al_palette_%s", newInfo.modelName), "", 0);
+		if (useLocalPalette) {
+			const cgChampionRig_t *rig = CG_FindChampionRig(newInfo.modelName);
+			trap_Cvar_Register(&localPalette, va("al_palette_%s", rig ? rig->champion : newInfo.modelName), "", 0);
+		}
 	}
+	if ( cgs.qcActive )
+		CG_ApplyChampionRig(&newInfo);
 
 	// allow deferred load at some conditions
 	can_defer = cg_deferPlayers.integer == 2 || ( cg_deferPlayers.integer == 1 && myTeam != TEAM_SPECTATOR && team == TEAM_SPECTATOR );
+	if (cgs.qcActive && clientNum == cg.clientNum) can_defer = qfalse;
 
 	// scan for an existing clientinfo that matches this modelname
 	// so we can avoid loading checks if possible
@@ -2104,6 +2251,17 @@ static void CG_TrailItem( const centity_t *cent, qhandle_t hModel ) {
 	AnglesToAxis( angles, ent.axis );
 
 	ent.hModel = hModel;
+	if ( hModel == cgs.media.redFlagModel ||
+		hModel == cgs.media.blueFlagModel ||
+		hModel == cgs.media.neutralFlagModel ) {
+		float flagScale = CG_ClampWorldIconScale( cg_flagScale.value );
+		if ( flagScale != 1.0f ) {
+			VectorScale( ent.axis[0], flagScale, ent.axis[0] );
+			VectorScale( ent.axis[1], flagScale, ent.axis[1] );
+			VectorScale( ent.axis[2], flagScale, ent.axis[2] );
+			ent.nonNormalizedAxes = qtrue;
+		}
+	}
 	trap_R_AddRefEntityToScene( &ent );
 }
 
@@ -2220,6 +2378,15 @@ static void CG_PlayerFlag( centity_t *cent, qhandle_t hSkin, refEntity_t *torso 
 
 	AnglesToAxis( angles, flag.axis );
 	CG_PositionRotatedEntityOnTag( &flag, &pole, pole.hModel, "tag_flag" );
+	{
+		float flagScale = CG_ClampWorldIconScale( cg_flagScale.value );
+		if ( flagScale != 1.0f ) {
+			VectorScale( flag.axis[0], flagScale, flag.axis[0] );
+			VectorScale( flag.axis[1], flagScale, flag.axis[1] );
+			VectorScale( flag.axis[2], flagScale, flag.axis[2] );
+			flag.nonNormalizedAxes = qtrue;
+		}
+	}
 
 	trap_R_AddRefEntityToScene( &flag );
 }
@@ -2380,7 +2547,8 @@ static qboolean CG_PlayerShadow( centity_t *cent, float *shadowPlane ) {
 
 	*shadowPlane = 0;
 
-	if ( cg_shadows.integer == 0 ) {
+	// Stencil volumes are generated from the mesh and need no floor trace.
+	if ( cg_shadows.integer == 0 || cg_shadows.integer == 2 ) {
 		return qfalse;
 	}
 
@@ -2627,6 +2795,8 @@ enum {
 	GAIT_BACK_RIGHT_BANK = 15
 };
 static const float galenaRunSampleTravel = 320.f / 60.f;
+// World-space stance travel per frame in Ranger's directional IQM.
+static const float rangerRunSampleTravel = 8.f;
 
 static qboolean CG_GaitReversal( int oldBank, int bank, qboolean cardinal ) {
 	const int lower = oldBank < bank ? oldBank : bank;
@@ -2745,7 +2915,8 @@ static int CG_GalenaRunBank( const clientInfo_t *ci, int direction ) {
 	}
 }
 
-static contactGait_t *CG_UpdateContactGait( centity_t *cent, const clientInfo_t *ci, qboolean activeHook ) {
+static contactGait_t *CG_UpdateContactGait( centity_t *cent, const clientInfo_t *ci, qboolean activeHook,
+		qboolean rangerMotion ) {
 	static const float inputYaw[] = { 0, 45, 90, 135, 180, -135, -90, -45 };
 	static const float bankYaw[] = { 0, 45, -45, 0, 0, 180, 135, -135, 0, 45, -45, 90, -90, 180, 135, -135 };
 	static const int rangerBank[] = { 0, 3, 1, 6, 5, 7, 2, 4 };
@@ -2804,6 +2975,7 @@ static contactGait_t *CG_UpdateContactGait( centity_t *cent, const clientInfo_t 
 		memset( gait, 0, sizeof( *gait ) );
 		return NULL;
 	}
+	gait->sampleTravel = cardinal && rangerMotion ? rangerRunSampleTravel : galenaRunSampleTravel;
 	gait->elapsed = cg.time - gait->time;
 	gait->time = cg.time;
 	VectorSubtract( cent->lerpOrigin, gait->origin, delta );
@@ -2911,7 +3083,7 @@ static contactGait_t *CG_UpdateContactGait( centity_t *cent, const clientInfo_t 
 		// retracts the planted foot. Keep the phase moving through a pivot.
 		travel = Com_Clamp( distance * .35f, distance, DotProduct(delta, axis) );
 	}
-	step = travel / (scale * (aligned ? galenaRunSampleTravel :
+	step = travel / (scale * (aligned ? gait->sampleTravel :
 		clip->frameLerp * (anim == LEGS_RUN ? .320f : .320f * 64 / 127)));
 	half = clip->numFrames / 2;
 	newSupport = fmodf(gait->phase, half) + step >= half;
@@ -2922,6 +3094,13 @@ static contactGait_t *CG_UpdateContactGait( centity_t *cent, const clientInfo_t 
 		// Within each direction family the clips share both touchdowns. Finish the
 		// outgoing stance and carry the fractional phase into the new bank.
 		if ( gait->bank != wantedBank && newSupport ) {
+			// Ranger's centered backward stride has its own touchdown pose.
+			if ( rangerMotion && cardinal && (gait->bank == GAIT_CARDINAL_BACK_BANK || wantedBank == GAIT_CARDINAL_BACK_BANK) ) {
+				gait->previousBank = gait->bank;
+				gait->previousFrame = (int)(gait->phase + .5f) % clip->numFrames;
+				gait->turnStart = cg.time;
+				gait->support = 0;
+			}
 			if ( cg_debugAnim.integer > 1 && cent->currentState.number == cg.clientNum ) {
 				CG_Printf( "%s gait switch %d dir %d bank %d to %d phase %.2f foot %d\n", cardinal ? ci->modelName : "Galena",
 					cg.time, direction, gait->bank, wantedBank, gait->phase, gait->support );
@@ -2945,7 +3124,9 @@ static contactGait_t *CG_UpdateContactGait( centity_t *cent, const clientInfo_t 
 		// the outgoing sample already lands on the incoming touchdown,
 		// start its stance now: blending two identical poses would leave
 		// the grounded foot travelling with the player during the blend.
-		gait->turnStart = cardinal && gait->previousFrame == (int)gait->phase ? 0 : cg.time;
+		const qboolean sameTouchdown = cardinal && gait->previousFrame == (int)gait->phase &&
+			!(rangerMotion && (gait->previousBank == GAIT_CARDINAL_BACK_BANK || wantedBank == GAIT_CARDINAL_BACK_BANK));
+		gait->turnStart = sameTouchdown ? 0 : cg.time;
 		if ( cg_debugAnim.integer > 1 && cent->currentState.number == cg.clientNum ) {
 			CG_Printf( "%s gait reverse %d dir %d bank %d to %d foot %d\n",
 				cardinal ? ci->modelName : galenaForward ? "Galena" : "Ranger", cg.time, direction,
@@ -3044,7 +3225,7 @@ static void CG_PlantGaitFoot( const centity_t *cent, const clientInfo_t *ci, con
 		gait->anim && !gait->turnStart ? CG_GaitSupportFoot(gait, CG_ContactGaitClip(ci, gait->anim, gait->cardinal)->numFrames) : 0;
 	// Galena has four stance intervals. Allow one extra sample of travel for
 	// the rendered frame that straddles an abrupt change in prediction.
-	const float maxOffset = gait->cardinal || (galena && ci->galenaForwardGait) ? 5 * galenaRunSampleTravel :
+	const float maxOffset = gait->cardinal || (galena && ci->galenaForwardGait) ? 5 * gait->sampleTravel :
 		gait->bank >= 3 || (releasing && gait->previousBank >= 3) ? 14.f : 7.f;
 	vec3_t position, residual;
 	float length;
@@ -3150,7 +3331,7 @@ static void CG_HoldPoseKey( lerpFrame_t *lf, int frame ) {
 }
 
 static void CG_PresentGait( centity_t *cent, const clientInfo_t *ci, contactGait_t *gait,
-		refEntity_t *legs ) {
+		refEntity_t *legs, qboolean playLanding ) {
 	playerEntity_t *pe = &cent->pe;
 	poseTransition_t *transition = &pe->gaitTransition;
 	const animation_t *clip = gait->anim ? CG_ContactGaitClip( ci, gait->anim, gait->cardinal ) : NULL;
@@ -3162,6 +3343,10 @@ static void CG_PresentGait( centity_t *cent, const clientInfo_t *ci, contactGait
 
 	VectorCopy( legs->origin, baseOrigin );
 	vectoangles( legs->axis[0], angles );
+	if ( playLanding ) {
+		// Record the landing pose for the next gait blend while its clip keeps advancing.
+		transition->model = 0;
+	}
 	if ( cent->currentState.groundEntityNum == ENTITYNUM_NONE || cg_noPlayerAnims.integer ||
 			!cg_animSpeed.integer ) {
 		transition->model = 0;
@@ -3199,6 +3384,425 @@ static void CG_PresentGait( centity_t *cent, const clientInfo_t *ci, contactGait
 	}
 	VectorSubtract( legs->origin, baseOrigin, pe->gaitPoseOffset );
 	pe->gaitPoseYaw = angles[YAW];
+}
+
+// Both rigs listen to the same gameplay events. Each uses its own clip lengths,
+// so the five-key beam cycle outside can run beside the 160-key ego performance.
+// The server owns charge duration and contacts. A new action interrupts recovery.
+static int CG_RushTime(const centity_t *cent, const clientInfo_t *ci) {
+	const int until = cg.rushPoseUntil[cent->currentState.clientNum];
+	const int elapsed = cg.time - until + AFTERLIVE_RUSH_DURATION;
+	if (!ci->qcRushFirst[0] || !until || elapsed < 0 || cg.time-until >= 800 ||
+	    (cent->currentState.eFlags & EF_DEAD) || cg_noPlayerAnims.integer || !cg_animSpeed.integer) return -1;
+	if (cg.time >= until) {
+		const int anim = cent->currentState.torsoAnim & ~ANIM_TOGGLEBIT;
+		if (cent->muzzleFlashTime >= until || anim == TORSO_DROP || anim == TORSO_RAISE ||
+		    (cent->currentState.eFlags & EF_FIRING)) return -1;
+	}
+	return elapsed;
+}
+
+static void CG_RushSample(refEntity_t *part, int slot, int elapsed, int first, int view) {
+	const int strike = cg.time - cg.rushStrikeAt[slot];
+	const int count = view ? 19 : 13;
+	float sample;
+	if (elapsed >= AFTERLIVE_RUSH_DURATION) {
+		first += 2*count;
+		sample = (elapsed - AFTERLIVE_RUSH_DURATION) * (view ? 9.f : 24.f) / 800.f;
+	} else if (cg.rushStrikeAt[slot] >= 0 && strike >= 0 && strike < 400) {
+		first += count;
+		sample = strike * (count-1) / 400.f;
+	} else {
+		// Six body strides and four camera cycles both finish on the stop key.
+		sample = fmodf(elapsed * (view ? 4.f : 6.f) / AFTERLIVE_RUSH_DURATION, 1.f) * (count-1);
+	}
+	part->oldframe = first + (int)sample;
+	part->frame = part->oldframe + 1;
+	part->backlerp = 1 - (sample - (int)sample);
+}
+
+// Body and legs share the Index sequence IN (28), IDLE (53), OUT (22).
+static void CG_PilotSample(const playerEntity_t *pe, int first, refEntity_t *part) {
+	float t = (cg.time - pe->pilotStarted) * .03f;
+	if (pe->pilotReleased) {
+		first += 81;
+		t = (cg.time - pe->pilotReleased) * .03f;
+	} else if (t >= 27) {
+		first += 28;
+		t = fmodf(t - 27,52);
+	}
+	part->oldframe = first + (int)t;
+	part->frame = part->oldframe + 1;
+	part->backlerp = 1 - (t - (int)t);
+}
+
+static void CG_SlashSlide(playerEntity_t *pe, refEntity_t *part, int first, int layer, qboolean active) {
+	float fraction;
+	if (active) {
+		float key = fmodf((cg.time-pe->qcSlideStarted)*.03f,50.f);
+		part->oldframe = first + (int)key;
+		part->frame = part->oldframe+1;
+		part->backlerp = 1-(key-(int)key);
+	}
+	CG_TransitionPose(&pe->qcSlideTransition[layer],part,active,part->frame,110,&fraction);
+}
+
+static void CG_ClutchPose(centity_t *cent, refEntity_t *part, int view, int first, int action) {
+	const int slot = cent->currentState.clientNum;
+	const int shield = cg.barrierUntil[slot]-cg.time;
+	const int drill = cg.drillUntil[slot]-cg.time;
+	int mode = 0;
+	float tick = 0, fraction;
+	if (shield>0 && shield<=5000 && action==QCPOSE_IDLE) {
+		mode = 1;
+		tick = (5000-shield)*.03f;
+		if (tick>=25) tick = view ? 26+fmodf(tick-25,5) : 25;
+	} else if (drill>0 && drill<=3000) {
+		const int elapsed = 3000-drill;
+		mode = 2;
+		// FP starts in 250 ms, when the server enables the beam. The
+		// external rig only has a cycle, so blend directly into its pose.
+		if (view && elapsed<250) tick = 32 + elapsed*20.f/250;
+		else {
+			const float cycle = cg.drillBeam[slot].until>cg.time ?
+			    fmodf(elapsed*.03f,view ? 60.f : 10.f) : 0;
+			tick = (view ? 53 : 26) + cycle;
+		}
+	} else if (view && cg.drillUntil[slot] && drill<=0 && drill>-500 && action==QCPOSE_IDLE) {
+		mode = 3;
+		tick = 114-drill*.03f;
+	}
+	if (mode) {
+		part->oldframe = first+(int)tick;
+		part->frame = part->oldframe+(tick>(int)tick);
+		part->backlerp = 1-(tick-(int)tick);
+	}
+	CG_TransitionPose(&cent->pe.qcClutchTransition[view],part,mode,part->frame,
+	    !view && mode==2 ? 210 : 80,&fraction);
+}
+
+static qboolean CG_IndexWeaponPose(centity_t *cent, const clientInfo_t *ci, refEntity_t *torso, refEntity_t *arms,
+                                  qboolean activeHook) {
+	playerEntity_t *pe = &cent->pe;
+	int weapon = cent->currentState.weapon;
+	int anim = cent->currentState.torsoAnim & ~ANIM_TOGGLEBIT;
+	int phase = torso->frame % 256;
+	const int oldPhase = torso->oldframe % 256;
+	const float legacyBacklerp = torso->backlerp;
+	const qboolean hookBank = ci->qcHookFirst[0] && ci->qcHookFirst[1];
+	const qboolean dualBank = ci->qcDualFirst[0] && ci->qcDualFirst[1];
+	const qboolean dual = cg.afterliveDualUntil[cent->currentState.clientNum] > cg.time &&
+	    weapon != WP_GRAPPLING_HOOK;
+	const qboolean windingUp = anim == TORSO_ATTACK2 && (weapon != WP_GAUNTLET ||
+	    (cent == &cg.predictedPlayerEntity && cg.predictedPlayerState.torsoTimer > 0));
+	const qboolean hook = hookBank && (activeHook || windingUp);
+	if (ci->qcHookAnimated) {
+		if (hook && (!pe->qcHookPlaying || cg.time < pe->qcHookStarted)) {
+			pe->qcHookStarted = cg.time;
+			pe->qcHookReleased = 0;
+		} else if (!hook && pe->qcHookPlaying) {
+			pe->qcHookReleased = cg.time;
+		}
+		pe->qcHookPlaying = hook;
+	}
+	const qboolean hookReturn = ci->qcHookAnimated && !hook && pe->qcHookReleased > 0 &&
+		cg.time >= pe->qcHookReleased && cg.time - pe->qcHookReleased < 567 &&
+		cent->muzzleFlashTime <= pe->qcHookReleased && anim != TORSO_DROP && anim != TORSO_RAISE;
+	const int slot = cent->currentState.clientNum;
+	const int flameRemaining = cg.flamePoseUntil[slot] - cg.time;
+	if (ci->qcBerserkFirst[0] && CG_BerserkVisible(slot) &&
+	    ci->qcPoseModel[0] && ci->qcPoseModel[1] && !(cent->currentState.eFlags & EF_DEAD) &&
+	    !cg_noPlayerAnims.integer && cg_animSpeed.integer) {
+		for (int view=0; view<2; ++view) {
+			refEntity_t *part = view ? arms : torso;
+			float fraction;
+			part->hModel = ci->qcPoseModel[view];
+			CG_IndexBerserkFrames(cent,view,ci->qcBerserkFirst[view],part);
+			CG_TransitionPose(&pe->qcBerserkTransition[view],part,1,part->frame,view ? 100 : 600,&fraction);
+		}
+		pe->qcPoseWeapon = 0;
+		return qtrue;
+	}
+	const int flameElapsed = QC_FLAME_TIME - flameRemaining;
+	const qboolean flame = ci->qcFlameFirst[0] && ci->qcFlameFirst[1] &&
+		cg.flamePoseUntil[slot] && flameElapsed >= 0 &&
+		(ci->qcFlameAnimated ? (flameElapsed < 1234 && anim != TORSO_DROP && anim != TORSO_RAISE &&
+			cent->muzzleFlashTime <= cg.time - flameElapsed) : flameRemaining > 0);
+	const int acidRemaining = cg.acidPoseUntil[cent->currentState.clientNum] - cg.time;
+	const qboolean acid = ci->qcAcidFirst[0] && ci->qcAcidFirst[1] && acidRemaining > 0 && acidRemaining <= 750;
+	const int totemRemaining = cg.totemPoseUntil[cent->currentState.clientNum] - cg.time;
+	const qboolean totem = ci->qcTotemFirst[0] && ci->qcTotemFirst[1] && totemRemaining > 0 && totemRemaining <= 750;
+	const int sentryRemaining = cg.sentryPoseUntil[slot] - cg.time;
+	const int swarmRemaining = cg.grenadePoseUntil[slot] - cg.time;
+	const int injectRemaining = cg.injectionPoseUntil[slot] - cg.time;
+	// The trail persists for four seconds. Only the initial gesture lasts one.
+	const int blast = cg.trailBlastUntil[slot];
+	const int trailDuration = blast ? 600 : 1000;
+	const int trailElapsed = cg.time - (blast ? blast-600 : cg.trailUntil[slot]-4000);
+	const qboolean trail = ci->qcTrailFirst[0] && trailElapsed >= 0 && trailElapsed < trailDuration;
+	const qboolean inject = ci->qcInjectFirst[0] && ci->qcInjectFirst[1] && injectRemaining > 0 && injectRemaining <= 1000;
+	const int rushTime = CG_RushTime(cent,ci);
+	if (ci->qcPilotFirst[0] && (pe->pilotStarted || pe->pilotReleased) &&
+	    ci->qcPoseModel[0] && ci->qcPoseModel[1] && weapon > WP_NONE && weapon < WP_NUM_WEAPONS) {
+		int grip = CG_QCGripBank(weapon);
+		torso->hModel = ci->qcPoseModel[0];
+		CG_PilotSample(pe,ci->qcPilotFirst[0]+103*grip,torso);
+		if (pe->pilotStarted) {
+			float t = Com_Clamp(0,29,(cg.time-pe->pilotStarted)*.03f);
+			arms->hModel = ci->qcPoseModel[1];
+			arms->oldframe = ci->qcPilotFirst[1]+30*grip+(int)t;
+			arms->frame = arms->oldframe + (t < 29);
+			arms->backlerp = 1 - (t - (int)t);
+		} else {
+			arms->hModel = ci->qcPoseModel[1];
+			arms->frame = arms->oldframe = ci->qcPoseClips[1][grip][QCPOSE_IDLE].first;
+			arms->backlerp = 0;
+		}
+		pe->qcPoseWeapon = 0;
+		return qtrue;
+	}
+	const qboolean swarm = ci->qcSwarmFirst[0] && ci->qcSwarmFirst[1] && swarmRemaining > 0 && swarmRemaining <= 400;
+	const qboolean sentry = ci->qcSentryFirst[0] && ci->qcSentryFirst[1] && sentryRemaining > 0 && sentryRemaining <= 750;
+	const qboolean teleport = cg.orbPoseFrame[slot] == 176;
+	const int sightStart = cg.sightPoseUntil[slot] - 800;
+	const int sightElapsed = cg.time - sightStart;
+	const qboolean sight = ci->qcSightFirst[0] && ci->qcSightFirst[1] && cg.sightPoseUntil[slot] &&
+		sightElapsed >= 0 && sightElapsed < 1000 && cent->muzzleFlashTime <= sightStart &&
+		anim != TORSO_DROP && anim != TORSO_RAISE;
+	// The existing event deadline includes 500 ms for legacy models.
+	const int orbElapsed = cg.time - (cg.orbPoseUntil[slot] - 500);
+	const qboolean orb = ci->qcOrbFirst[0] && ci->qcOrbFirst[1] && cg.orbPoseUntil[slot] &&
+		orbElapsed >= 0 && orbElapsed < (teleport ? 967 : 900) &&
+		anim != TORSO_DROP && anim != TORSO_RAISE && cent->muzzleFlashTime <= cg.time - orbElapsed;
+	if (!ci->qcPoseModel[0] || !ci->qcPoseModel[1] || !ci->qcGripTicks[0] ||
+	    weapon <= WP_NONE || weapon >= WP_NUM_WEAPONS || (cent->currentState.eFlags & EF_DEAD) ||
+	    cg_noPlayerAnims.integer || !cg_animSpeed.integer || (dual && !dualBank) ||
+	    (rushTime < 0 && !hook && !hookReturn && !flame && !acid && !totem && !sentry && !swarm && !inject && !trail && !orb && !sight && (phase < 134 || phase > 156)) ||
+	    (anim != TORSO_STAND && anim != TORSO_STAND2 && anim != TORSO_ATTACK && anim != TORSO_ATTACK2 &&
+	     anim != TORSO_DROP && anim != TORSO_RAISE)) {
+		pe->qcPoseWeapon = 0;
+		pe->qcHookBlend = 0;
+		return qfalse;
+	}
+	CG_RegisterWeapon(weapon);
+	if (!cg_weapons[weapon].qcDefaultWeapon && !flame) {
+		pe->qcPoseWeapon = 0;
+		pe->qcHookBlend = 0;
+		return qfalse;
+	}
+	int bank = CG_QCGripBank(weapon);
+	if (pe->qcPoseWeapon != weapon || cg.time < pe->qcPoseStarted) {
+		pe->qcPoseWeapon = weapon;
+		pe->qcPoseTorsoAnim = -1;
+		pe->qcEquipStarted = cg.time;
+		pe->qcTriggerStarted = -1;
+		pe->qcTriggerReleased = -1;
+		pe->qcTriggerHeld = qfalse;
+		pe->qcHookBlend = 0;
+		for (int view=0; view<2; ++view)
+			pe->qcHookHoldKey[view] = ci->qcPoseClips[view][bank][QCPOSE_IDLE].first;
+		memset(pe->qcDualTransition,0,sizeof(pe->qcDualTransition));
+	}
+	float previousHook = pe->qcHookBlend;
+	if (hookBank && !ci->qcHookAnimated) {
+		float step = Com_Clamp(0, 80, cg.time-pe->qcHookPoseTime);
+		pe->qcHookPoseTime = cg.time;
+		pe->qcHookBlend = Com_Clamp(0, 1, previousHook + step * (hook ? 1.f/110 : -1.f/160));
+	}
+	if (pe->qcPoseTorsoAnim != cent->currentState.torsoAnim) {
+		pe->qcPoseTorsoAnim = cent->currentState.torsoAnim;
+		pe->qcPoseStarted = cg.time;
+	}
+	qboolean continuous = weapon == WP_LIGHTNING || weapon == WP_GAUNTLET;
+	qboolean held = continuous && (cent->currentState.eFlags & EF_FIRING);
+	if (held && !pe->qcTriggerHeld) pe->qcTriggerStarted = cg.time;
+	if (!held && pe->qcTriggerHeld) pe->qcTriggerReleased = cg.time;
+	pe->qcTriggerHeld = held;
+	int shot = continuous ? pe->qcTriggerStarted : cent->muzzleFlashTime;
+	for (int view=0; view<2; ++view) {
+		refEntity_t *part = view ? arms : torso;
+		int action = QCPOSE_IDLE;
+		int fireCount = ci->qcPoseClips[view][bank][QCPOSE_FIRE].count;
+		float tick = (cg.time - pe->qcEquipStarted) * .03f;
+		float fireTick = (cg.time - shot) * .03f;
+		qboolean loop = qtrue;
+		if (anim == TORSO_DROP || anim == TORSO_RAISE) {
+			action = anim == TORSO_DROP ? QCPOSE_DROP : QCPOSE_RAISE;
+			int duration = action == QCPOSE_DROP ? cgs.pmoveSettings.weaponDropTime : cgs.pmoveSettings.weaponRaiseTime;
+			int count = ci->qcPoseClips[view][bank][action].count;
+			tick = duration > 0 ? (cg.time-pe->qcPoseStarted) * (count-1.0f) / duration : count-1;
+			loop = qfalse;
+		} else if (shot > 0 && shot >= pe->qcEquipStarted && fireTick >= 0 &&
+		           (held || (fireTick < fireCount && (!continuous || weapon == WP_GAUNTLET)))) {
+			action = QCPOSE_FIRE;
+			tick = fireTick;
+			loop = held;
+		}
+		int first = ci->qcPoseClips[view][bank][action].first;
+		int count = ci->qcPoseClips[view][bank][action].count;
+		tick = loop ? fmodf(tick, count) : Com_Clamp(0, count-1, tick);
+		int key = (int)tick;
+		part->oldframe = first + key;
+		part->frame = first + (loop ? (key+1)%count : (key+1<count ? key+1 : key));
+		part->backlerp = 1 - (tick-key);
+		part->hModel = ci->qcPoseModel[view];
+		if (ci->qcClutchFirst[view])
+			CG_ClutchPose(cent,part,view,ci->qcClutchFirst[view]+bank*(view ? 130 : 37),action);
+		if (sight) {
+			// Both VIZOR tracks have 31 samples at 30 Hz.
+			const float sample = sightElapsed * .03f;
+			const int step = (int)sample;
+			part->oldframe = ci->qcSightFirst[view] + bank * 31 + step;
+			part->frame = part->oldframe + 1;
+			part->backlerp = 1 - (sample - step);
+		}
+		if (orb) {
+			// Each grip contains the throw followed by the teleport, sampled at 30 Hz.
+			const int throwCount = view ? 28 : 22;
+			const int teleportCount = view ? 30 : 19;
+			const int count = teleport ? teleportCount : throwCount;
+			const int start = ci->qcOrbFirst[view] + bank * (throwCount + teleportCount) +
+				(teleport ? throwCount : 0);
+			const float sample = Com_Clamp(0, count - 1, orbElapsed * .03f);
+			const int step = (int)sample;
+			part->oldframe = start + step;
+			part->frame = part->oldframe + (step + 1 < count);
+			part->backlerp = 1 - (sample - step);
+		}
+		if (rushTime >= 0) {
+			CG_RushSample(part,slot,rushTime,ci->qcRushFirst[view]+bank*(view ? 48 : 51),view);
+			if (rushTime < 100) {
+				part->oldframe = ci->qcPoseClips[view][bank][QCPOSE_IDLE].first;
+				part->backlerp = 1 - rushTime * .01f;
+			}
+		}
+		if (ci->qcTrailFirst[0]) {
+			const int first = ci->qcTrailFirst[view] + bank*(view ? 31 : 79);
+			if (trail) {
+				const float key = trailElapsed*(view ? 30.f : 27.f)/trailDuration;
+				part->oldframe = first+(int)key;
+				part->frame = part->oldframe+1;
+				part->backlerp = 1-(key-(int)key);
+			}
+			if (!view) CG_SlashSlide(pe,part,first+28,1,pe->qcSlideStarted && !trail && action==QCPOSE_IDLE);
+		}
+		if (inject) {
+			// Both views use the game's one-second injection window.
+			const int count = view ? 56 : 46;
+			const float sample = (1000-injectRemaining)*(count-1)*.001f;
+			part->oldframe = ci->qcInjectFirst[view] + bank*count + (int)sample;
+			part->frame = part->oldframe + 1;
+			part->backlerp = 1 - (sample - (int)sample);
+		}
+		if (swarm) {
+			// Each grip has the left and right 17-key shoulder tracks in server order.
+			const float sample = (400 - swarmRemaining) * .04f;
+			const int track = bank * 2 + (cg.grenadeRight[slot] ? 1 : 0);
+			part->oldframe = ci->qcSwarmFirst[view] + track * 17 + (int)sample;
+			part->frame = part->oldframe + 1;
+			part->backlerp = 1 - (sample - (int)sample);
+		}
+		if (totem || sentry) {
+			// Both Index deployments have 27 body samples and 30 camera samples.
+			const int count = view ? 30 : 27;
+			const int remaining = sentry ? sentryRemaining : totemRemaining;
+			const float cast = (750 - remaining) * (count - 1.0f) / 750;
+			const int step = (int)cast;
+			part->oldframe = (sentry ? ci->qcSentryFirst[view] : ci->qcTotemFirst[view]) + bank * count + step;
+			part->frame = part->oldframe + 1;
+			part->backlerp = 1 - (cast - step);
+		}
+		if (acid) {
+			float cast = (750-acidRemaining)*30.0f/750;
+			int step = (int)cast;
+			part->oldframe = ci->qcAcidFirst[view] + bank*31 + step;
+			part->frame = part->oldframe+1;
+			part->backlerp = 1 - (cast-step);
+		}
+		if (flame) {
+			// The Index animation includes the return to the weapon after the cast.
+			const int keys = ci->qcFlameAnimated ? 38 : QC_FLAME_KEYS;
+			float cast = ci->qcFlameAnimated ? flameElapsed * .03f :
+				flameElapsed * (keys-1.0f) / QC_FLAME_TIME;
+			int step = (int)cast;
+			part->oldframe = ci->qcFlameFirst[view] + bank*keys + step;
+			part->frame = part->oldframe + (step + 1 < keys);
+			part->backlerp = 1 - (cast-step);
+		}
+		if (dualBank) {
+			int dualFirst = ci->qcDualFirst[view] + bank*QC_DUAL_KEYS;
+			int anchor = ci->qcPoseClips[view][bank][QCPOSE_IDLE].first;
+			if (dual && ci->qcDualAnimated) {
+				const int remaining = cg.afterliveDualUntil[slot] - cg.time;
+				const int elapsed = 5000 - remaining;
+				const int fire = cg.afterliveLeftShot[slot] ? DUAL_LEFT : DUAL_RIGHT;
+				const int legs = cent->currentState.legsAnim & ~ANIM_TOGGLEBIT;
+				int stage = (legs == LEGS_IDLECR || legs == LEGS_WALKCR) ? DUAL_CROUCH : DUAL_IDLE;
+				float sample = fmodf(elapsed * .03f, ci->qcDualClips[view][bank][stage].count);
+				if (action == QCPOSE_DROP || action == QCPOSE_RAISE) {
+					stage = action == QCPOSE_DROP ? DUAL_DROP : DUAL_RAISE;
+					sample = tick * (ci->qcDualClips[view][bank][stage].count-1) / (count > 1 ? count-1 : 1);
+				} else if (shot > 0 && shot >= cg.time - elapsed && fireTick >= 0 &&
+				           (held || fireTick < ci->qcDualClips[view][bank][fire].count)) {
+					stage = fire;
+					sample = fmodf(fireTick, ci->qcDualClips[view][bank][fire].count);
+				} else if (view && elapsed < 827) {
+					stage = DUAL_RAISE;
+					sample = (elapsed - 160) * .03f;
+				} else if (view && remaining <= 167) {
+					stage = DUAL_DROP;
+					sample = (167 - remaining) * .03f;
+				}
+				int length = ci->qcDualClips[view][bank][stage].count;
+				sample = Com_Clamp(0,length-1,sample);
+				part->oldframe = ci->qcDualClips[view][bank][stage].first + (int)sample;
+				part->frame = part->oldframe + ((int)sample+1 < length);
+				part->backlerp = 1 - (sample - (int)sample);
+				anchor = ci->qcDualClips[view][bank][view ? DUAL_RAISE : DUAL_IDLE].first;
+			} else if (dual) {
+				anchor = dualFirst + (weapon==WP_GAUNTLET ? 156 : 155)-QC_DUAL_FIRST_LEGACY_KEY;
+				part->oldframe = dualFirst + (int)Com_Clamp(0,QC_DUAL_KEYS-1,oldPhase-QC_DUAL_FIRST_LEGACY_KEY);
+				part->frame = dualFirst + phase-QC_DUAL_FIRST_LEGACY_KEY;
+				part->backlerp = legacyBacklerp;
+			}
+			float fraction;
+			CG_TransitionPose(&pe->qcDualTransition[view],part,dual,anchor,160,&fraction);
+		}
+		if (ci->qcHookAnimated && (hook || hookReturn)) {
+			// Eleven legacy single-frame grips precede the Index tracks.
+			const int start = ci->qcHookFirst[view] + 11 + bank * (view ? 30 : 91);
+			const float elapsed = (cg.time - pe->qcHookStarted) * .03f;
+			const float releaseKey = Com_Clamp(0,12,(pe->qcHookReleased - pe->qcHookStarted) * .03f);
+			const float sample = hook ? Com_Clamp(0,12,elapsed) :
+				releaseKey + (29 - releaseKey) * (cg.time - pe->qcHookReleased) / 567.0f;
+			const int step = (int)sample;
+			part->oldframe = start + step;
+			part->frame = part->oldframe + (step < 29);
+			part->backlerp = 1 - (sample - step);
+			if (!view && hook && elapsed >= 12) {
+				const float hold = fmodf(elapsed - 12, 60);
+				part->oldframe = start + 30 + (int)hold;
+				part->frame = part->oldframe + 1;
+				part->backlerp = 1 - (hold - (int)hold);
+			}
+		} else if (pe->qcHookBlend > 0 || previousHook > 0) {
+			float blend = pe->qcHookBlend;
+			part->oldframe = pe->qcHookHoldKey[view];
+			part->frame = ci->qcHookFirst[view] + bank;
+			part->backlerp = 1 - blend*blend*(3-2*blend);
+		} else {
+			pe->qcHookHoldKey[view] = part->backlerp >= .5f ? part->oldframe : part->frame;
+		}
+	}
+	if (ci->qcBerserkFirst[0]) {
+		for (int view=0; view<2; ++view) {
+			refEntity_t *part = view ? arms : torso;
+			float fraction;
+			CG_TransitionPose(&pe->qcBerserkTransition[view],part,0,part->frame,120,&fraction);
+		}
+	}
+	if (rushTime >= 0 || flame || acid || totem || sentry || swarm || inject || trail || orb || sight || hookReturn) pe->qcEquipStarted = cg.time;
+	return qtrue;
 }
 
 static qboolean CG_PresentGrip( centity_t *cent, refEntity_t *torso ) {
@@ -3255,12 +3859,19 @@ void CG_TraceSupportHand(const refEntity_t *part, int view, int weapon) {
     float t = 1 - part->backlerp;
     if (cg_debugAnim.integer != 4) return;
     if ((!trap_R_LerpTag(&hand,part->hModel,part->oldframe,part->frame,t,"DEF-hand.L") &&
-         !trap_R_LerpTag(&hand,part->hModel,part->oldframe,part->frame,t,"RB-hand.R")) ||
+         !trap_R_LerpTag(&hand,part->hModel,part->oldframe,part->frame,t,"RB-hand.L")) ||
         !trap_R_LerpTag(&tag,part->hModel,part->oldframe,part->frame,t,"tag_weapon")) return;
     VectorSubtract(hand.origin,tag.origin,delta);
     CG_Printf("SupportHand %d %d %d %d %d %.4f %.4f %.4f %.4f\n",cg.time,view,weapon,
               part->oldframe,part->frame,t,DotProduct(delta,tag.axis[0]),
               DotProduct(delta,tag.axis[1]),DotProduct(delta,tag.axis[2]));
+    if (trap_R_LerpTag(&hand,part->hModel,part->oldframe,part->frame,t,"DEF-hand.R") ||
+        trap_R_LerpTag(&hand,part->hModel,part->oldframe,part->frame,t,"RB-hand.R")) {
+        VectorSubtract(hand.origin,tag.origin,delta);
+        CG_Printf("GripHandR %d %d %d %d %d %.4f %.4f %.4f %.4f\n",cg.time,view,weapon,
+                  part->oldframe,part->frame,t,DotProduct(delta,tag.axis[0]),
+                  DotProduct(delta,tag.axis[1]),DotProduct(delta,tag.axis[2]));
+    }
 }
 
 // The IQM renderer interpolates two frame indices. A held special can
@@ -3316,7 +3927,195 @@ static qboolean CG_UsingHookLegs(const centity_t *cent, const clientInfo_t *ci) 
 	return qfalse;
 }
 
+static qhandle_t CG_RangerOutfitSkin( const char *path, qhandle_t fallback, qhandle_t *skin, qboolean *tried ) {
+	if ( !*tried ) {
+		*tried = qtrue;
+		*skin = trap_R_RegisterSkin( path );
+	}
+	return *skin ? *skin : fallback;
+}
+
+static void CG_RangerDirectionalJump( centity_t *cent, const clientInfo_t *ci, refEntity_t *legs ) {
+	const entityState_t *state = &cent->currentState;
+	playerEntity_t *pe = &cent->pe;
+	const int anim = state->legsAnim & ~ANIM_TOGGLEBIT;
+	const animation_t *jump = &ci->animations[LEGS_JUMP];
+	const animation_t *land = &ci->animations[LEGS_LAND];
+	const int end = land->firstFrame + land->numFrames;
+
+	// Lock the bank on takeoff. Steering in midair keeps the original pose and recovery.
+	if ( state->legsAnim != pe->rangerJumpAnim && (anim == LEGS_JUMP || anim == LEGS_JUMPB) ) {
+		const int direction = state->angles2[YAW];
+		pe->rangerJumpBank = 0;
+		if ( anim == LEGS_JUMP && state->pos.trDelta[2] > 0 ) {
+			// The Ranger IQM stores left and right jumps at the standard 256-frame bank offsets.
+			pe->rangerJumpBank = direction == 2 ? 256 : direction == 6 ? 512 : 0;
+		}
+	}
+	pe->rangerJumpAnim = state->legsAnim;
+	if ( legs->oldframe >= jump->firstFrame && legs->oldframe < end ) {
+		legs->oldframe += pe->rangerJumpBank;
+	}
+	if ( legs->frame >= jump->firstFrame && legs->frame < end ) {
+		legs->frame += pe->rangerJumpBank;
+	}
+}
+
+typedef struct {
+	int first, count, denseFirst;
+} rangerAirTrack_t;
+
+static const rangerAirTrack_t *CG_RangerAirTrack( int frame ) {
+	// Matches the eight tracks appended by bake_ranger_air_detail.py.
+	static const rangerAirTrack_t tracks[] = {
+		{ 143, 9, 3970 }, { 152, 8, 4003 },
+		{ 160, 8, 4032 }, { 168, 6, 4061 },
+		{ 399, 9, 4082 }, { 408, 8, 4115 },
+		{ 655, 9, 4144 }, { 664, 8, 4177 }
+	};
+	for ( int i = 0; i < ARRAY_LEN( tracks ); ++i ) {
+		if ( frame >= tracks[i].first && frame < tracks[i].first + tracks[i].count ) {
+			return &tracks[i];
+		}
+	}
+	return NULL;
+}
+
+static void CG_RangerRefineAirPose( refEntity_t *legs ) {
+	const rangerAirTrack_t *from = CG_RangerAirTrack( legs->oldframe );
+	const rangerAirTrack_t *to = CG_RangerAirTrack( legs->frame );
+	const int subdivisions = 4;
+
+	if ( from && from == to ) {
+		const int last = (to->count - 1) * subdivisions;
+		const float phase = Com_Clamp( 0, last, subdivisions *
+			(legs->frame - to->first + (legs->oldframe - legs->frame) * legs->backlerp) );
+		const int key = (int)phase;
+		legs->oldframe = to->denseFirst + key;
+		legs->frame = legs->oldframe + (key < last);
+		legs->backlerp = 1 - (phase - key);
+		return;
+	}
+	// Crossfades between different clips keep their selected endpoint and blend fraction.
+	if ( from ) {
+		legs->oldframe = from->denseFirst + subdivisions * (legs->oldframe - from->first);
+	}
+	if ( to ) {
+		legs->frame = to->denseFirst + subdivisions * (legs->frame - to->first);
+	}
+}
+
+static void CG_AlignEgoLegs( refEntity_t *legs, const centity_t *cent, qboolean keepFootContact ) {
+	vec3_t poseOffset;
+	VectorSubtract( legs->origin, cent->lerpOrigin, poseOffset );
+	vec3_t legsAngles;
+	vectoangles( legs->axis[0], legsAngles );
+	const float turn = DEG2RAD( AngleSubtract( cg.refdefViewAngles[YAW], legsAngles[YAW] ) );
+	const float sine = sinf(turn), cosine = cosf(turn);
+
+	for ( int i = 0; i < 3; ++i ) {
+		const float x = legs->axis[i][0], y = legs->axis[i][1];
+		legs->axis[i][0] = x * cosine - y * sine;
+		legs->axis[i][1] = x * sine + y * cosine;
+	}
+	// Preserve the backward stance correction in the new yaw basis.
+	if ( keepFootContact ) {
+		const float x = poseOffset[0], y = poseOffset[1];
+		poseOffset[0] = x * cosine - y * sine;
+		poseOffset[1] = x * sine + y * cosine;
+	} else {
+		poseOffset[0] = poseOffset[1] = 0;
+	}
+	VectorAdd( cg.egoBodyOrigin, poseOffset, legs->origin );
+	VectorCopy( legs->origin, legs->oldorigin );
+
+	if ( cg_debugAnim.integer == 7 ) {
+		vec3_t egoAngles;
+		vectoangles( legs->axis[0], egoAngles );
+		CG_Printf( "ego_sync %d %.2f %.2f %.2f %.3f %.3f\n", cg.time,
+			AngleNormalize360( cg.refdefViewAngles[YAW] ), legsAngles[YAW], egoAngles[YAW],
+			legs->origin[0] - cg.egoBodyOrigin[0], legs->origin[1] - cg.egoBodyOrigin[1] );
+	}
+}
+
+// Frame the near hip armor while keeping each vertex on the sole plane fixed.
+// Only the camera-facing copy uses this transform. Its Z always matches the rig.
+static void CG_FrameEgoLegs( refEntity_t *ego, float pitch, qboolean rangerMotion ) {
+	const vec3_t yawAngles = { 0, cg.refdefViewAngles[YAW], 0 };
+	const float down = Com_Clamp( 0, 1, (pitch - 20.f) / 60.f );
+	const float soleZ = cg.egoBodyOrigin[2] + MINS_Z;
+	float framing = cg_animEyeLookForward.value * down /
+		(cg.predictedPlayerState.viewheight - MINS_Z);
+	vec3_t forward;
+	if ( !cg_afterliveEgoCamera.integer || cg.zoomed || !framing ) return;
+	AngleVectors( yawAngles, forward, NULL, NULL );
+	// Backward momentum and the visible waist persist across takeoff.
+	if ( rangerMotion ) {
+		const float speed = -DotProduct( cg.predictedPlayerState.velocity, forward );
+		const float bottomAngle = DEG2RAD( pitch + .5f * cg.refdef.fov_y );
+		orientation_t waist;
+		if ( speed > 0 && bottomAngle > M_PI * .5f &&
+				trap_R_LerpTag( &waist, ego->hModel, ego->oldframe, ego->frame,
+					1 - ego->backlerp, "tag_torso" ) ) {
+			vec3_t relative;
+			VectorSubtract( ego->origin, cg.refdef.vieworg, relative );
+			for ( int i = 0; i < 3; ++i ) {
+				VectorMA( relative, waist.origin[i], ego->axis[i], relative );
+			}
+			const float aboveSole = relative[2] + cg.refdef.vieworg[2] - soleZ;
+			if ( aboveSole > 1.f ) {
+				// Keep the front rim of Ranger's open waist behind the lower screen edge.
+				const float rimRadius = 12.f;
+				const float edge = -relative[2] / tanf( bottomAngle );
+				const float needed = (DotProduct( relative, forward ) + rimRadius - edge) / aboveSole;
+				const float weight = Com_Clamp( 0, 1, speed / 160.f ) * down;
+				if ( needed > framing ) framing += weight * (needed - framing);
+			}
+		}
+	}
+	VectorMA( ego->origin, -(ego->origin[2] - soleZ) * framing, forward, ego->origin );
+	VectorCopy( ego->origin, ego->oldorigin );
+	for ( int i = 0; i < 3; ++i ) {
+		VectorMA( ego->axis[i], -ego->axis[i][2] * framing, forward, ego->axis[i] );
+	}
+	ego->nonNormalizedAxes = qtrue;
+}
+
+/* Share aim pitch between waist and pelvis around the existing support foot. */
+static void CG_LeanConnectedPelvis( const centity_t *cent, const clientInfo_t *ci,
+		const contactGait_t *gait, refEntity_t *legs ) {
+	vec3_t localPivot = { 0, 0, 0 }, right, axis[3];
+	int count = 0;
+	float pitch = Com_Clamp( -7, 7, AngleNormalize180( cent->pe.torso.pitchAngle ) * .16f );
+	if ( fabsf( pitch ) < .01f || cent->currentState.groundEntityNum == ENTITYNUM_NONE ) {
+		return;
+	}
+	for ( int foot = 1; foot <= 2; ++foot ) {
+		orientation_t ankle;
+		if ( gait && gait->support && gait->support != foot ) {
+			continue;
+		}
+		if ( trap_R_LerpTag( &ankle, legs->hModel, legs->oldframe, legs->frame,
+				1 - legs->backlerp, CG_RunAnkle( ci, foot ) ) ) {
+			VectorAdd( localPivot, ankle.origin, localPivot );
+			++count;
+		}
+	}
+	if ( !count || !VectorNormalize2( legs->axis[1], right ) ) {
+		return;
+	}
+	VectorScale( localPivot, 1.f / count, localPivot );
+	for ( int i = 0; i < 3; ++i ) {
+		vec3_t difference;
+		RotatePointAroundVector( axis[i], right, legs->axis[i], pitch );
+		VectorSubtract( legs->axis[i], axis[i], difference );
+		VectorMA( legs->origin, localPivot[i], difference, legs->origin );
+	}
+	AxisCopy( axis, legs->axis );
+}
+
 void CG_Player( centity_t *cent ) {
+	refEntity_t unleanedLegs;
 	clientInfo_t	*ci;
 	refEntity_t		legs;
 	refEntity_t		torso;
@@ -3337,6 +4136,8 @@ void CG_Player( centity_t *cent ) {
 	byte			deadColor[4];
 	qboolean palette;
 	qboolean rigifyTracks;
+	qboolean localRangerOutfit;
+	qhandle_t rangerMotionModel = 0;
 	contactGait_t *gait;
 	int hues[3], paletteScale = 1;
 
@@ -3353,6 +4154,21 @@ void CG_Player( centity_t *cent ) {
 	// not have valid clientinfo
 	if ( !ci->infoValid ) {
 		return;
+	}
+	localRangerOutfit = cgs.qcActive && cent->currentState.number == cg.clientNum &&
+		!Q_stricmp(ci->modelName, "iqm_rnw_rig");
+	if ( localRangerOutfit && cg_afterliveRangerMotion.integer ) {
+		if ( !cgs.media.rangerMotionLegsTried ) {
+			cgs.media.rangerMotionLegsTried = qtrue;
+			cgs.media.rangerMotionLegs = trap_R_RegisterModel(
+				"models/players/iqm_rnw_rig/lower_qc_air_detail.iqm" );
+			cgs.media.rangerAirDetailAvailable = cgs.media.rangerMotionLegs != 0;
+			if ( !cgs.media.rangerMotionLegs ) {
+				cgs.media.rangerMotionLegs = trap_R_RegisterModel(
+					"models/players/iqm_rnw_rig/lower_qc_directions.iqm" );
+			}
+		}
+		rangerMotionModel = cgs.media.rangerMotionLegs;
 	}
 
 	// get the player model information
@@ -3404,7 +4220,8 @@ void CG_Player( centity_t *cent ) {
 
 	// get the rotation information
 	const qboolean activeHook = CG_UsingHookLegs(cent, ci);
-	gait = CG_UpdateContactGait( cent, ci, activeHook );
+	qboolean abilityPose = activeHook || cg.barrierUntil[clientNum] > cg.time || cg.drillUntil[clientNum] > cg.time;
+	gait = CG_UpdateContactGait( cent, ci, activeHook, rangerMotionModel != 0 || ci->sharedAirTracks );
 	CG_PlayerAngles( cent, legs.axis, torso.axis, head.axis, gait );
 	
 	// get the animation state (after rotation, to allow feet shuffle)
@@ -3460,7 +4277,8 @@ void CG_Player( centity_t *cent ) {
         int offset = 256 * CG_QCGripBank(cent->currentState.weapon);
         if (!Q_stricmp(ci->modelName,"iqm_bjw_rig") && cent->currentState.weapon != WP_GRAPPLING_HOOK &&
             cg.afterliveDualUntil[cent->currentState.clientNum] > cg.time) offset += 11 * 256;
-        if (!Q_stricmp(ci->modelName,"iqm_rnw_rig") && !(cent->currentState.eFlags & EF_DEAD)) {
+        if (!(ci->qcOrbFirst[0] && ci->qcOrbFirst[1]) &&
+            !Q_stricmp(ci->modelName,"iqm_rnw_rig") && !(cent->currentState.eFlags & EF_DEAD)) {
             int slot=cent->currentState.clientNum;
             int remaining=cg.orbPoseUntil[slot]-cg.time;
             if (remaining>0 && remaining<=500) {
@@ -3472,7 +4290,7 @@ void CG_Player( centity_t *cent ) {
                 torso.backlerp=1.0f-(phase-step);
             }
         }
-        if (!Q_stricmp(ci->modelName,"iqm_anw_rig") && !(cent->currentState.eFlags & EF_DEAD)) {
+        if (!Q_stricmp(ci->modelName,"iqm_anw_rig") && !(ci->qcInjectFirst[0] && ci->qcInjectFirst[1]) && !(cent->currentState.eFlags & EF_DEAD)) {
             int remaining=cg.injectionPoseUntil[cent->currentState.clientNum]-cg.time;
             if (remaining>0 && remaining<=1000) {
                 float phase=(1000-remaining)*0.03f;
@@ -3482,7 +4300,8 @@ void CG_Player( centity_t *cent ) {
                 torso.backlerp=1.0f-(phase-frame);
             }
         }
-        if (ci->sightPoseModel && !(cent->currentState.eFlags & EF_DEAD)) {
+        if (ci->sightPoseModel && !(ci->qcSightFirst[0] && ci->qcSightFirst[1]) &&
+            !(cent->currentState.eFlags & EF_DEAD)) {
             int remaining=cg.sightPoseUntil[cent->currentState.clientNum]-cg.time;
             if (remaining>0 && remaining<=800) {
                 float phase=(800-remaining)*0.03f;
@@ -3520,7 +4339,7 @@ void CG_Player( centity_t *cent ) {
                 torso.backlerp=1.0f-(phase-frame);
             }
         }
-        if (ci->flamePoseModel && !(cent->currentState.eFlags & EF_DEAD)) {
+        if (ci->flamePoseModel && !ci->qcFlameAnimated && !(cent->currentState.eFlags & EF_DEAD)) {
             int remaining=cg.flamePoseUntil[cent->currentState.clientNum]-cg.time;
             if (remaining>0 && remaining<=400) {
                 float phase=(400-remaining)*16.0f/400;
@@ -3570,7 +4389,7 @@ void CG_Player( centity_t *cent ) {
                 torso.backlerp=1.0f-(phase-frame);
             }
         }
-        if (ci->trailPoseModel && !(cent->currentState.eFlags & EF_DEAD)) {
+        if (ci->trailPoseModel && !ci->qcTrailFirst[0] && !(cent->currentState.eFlags & EF_DEAD)) {
             int slot=cent->currentState.clientNum;
             qboolean blast=cg.trailBlastUntil[slot]!=0;
             int duration=blast ? 600 : 4000;
@@ -3605,7 +4424,19 @@ void CG_Player( centity_t *cent ) {
                     }
                 }
             }
-            if (started > 0) {
+            if (ci->qcPilotFirst[0]) {
+                if (started > 0 && started <= cg.time) {
+                    pe->pilotStarted = started;
+                    pe->pilotReleased = 0;
+                } else if (pe->pilotStarted) {
+                    pe->pilotReleased = cg.time;
+                    pe->pilotStarted = 0;
+                }
+                if (pe->pilotReleased && (cg.time < pe->pilotReleased || cg.time-pe->pilotReleased >= 700 ||
+                    cent->muzzleFlashTime >= pe->pilotReleased || (cent->currentState.eFlags & EF_FIRING) ||
+                    (cent->currentState.torsoAnim & ~ANIM_TOGGLEBIT) == TORSO_DROP))
+                    pe->pilotReleased = 0;
+            } else if (started > 0) {
                 float phase = Com_Clamp(0, 12, (cg.time - started) * .024f);
                 int frame = (int)phase;
                 torso.oldframe = 160 + frame;
@@ -3626,6 +4457,8 @@ void CG_Player( centity_t *cent ) {
                 legs.backlerp = 1 - t*t*(3 - 2*t);
             }
         }
+        // The legacy special tracks sit beyond the weapon's 134–156 frames.
+        abilityPose |= torso.frame >= 160 || offset >= 11 * 256;
         torso.oldframe += offset;
         torso.frame += offset;
     } else if ( cent->currentState.weapon == WP_RAILGUN &&
@@ -3662,7 +4495,7 @@ void CG_Player( centity_t *cent ) {
 	//
 	// add the legs
 	//
-	legs.hModel = ci->legsModel;
+	legs.hModel = rangerMotionModel ? rangerMotionModel : ci->legsModel;
 	if (activeHook) {
 		legs.hModel = cgs.media.athenaActiveLegs;
 		// Hold the fully extended left arm throughout the pull.
@@ -3671,6 +4504,10 @@ void CG_Player( centity_t *cent ) {
 		torso.backlerp = 0;
 	}
 	legs.customSkin = ci->legsSkin;
+	if ( localRangerOutfit && cg_afterliveRangerLegs.integer ) {
+		legs.customSkin = CG_RangerOutfitSkin( "models/players/iqm_rnw_rig/lower_proleague.skin",
+			legs.customSkin, &cgs.media.rangerProLeagueLegs, &cgs.media.rangerProLeagueLegsTried );
+	}
 
 	VectorCopy( cent->lerpOrigin, legs.origin );
 
@@ -3691,11 +4528,77 @@ void CG_Player( centity_t *cent ) {
 			}
 		}
 	}
+	const qboolean sharedMotion = !activeHook && (rangerMotionModel != 0 || ci->sharedAirTracks);
+	const qboolean airDetail = sharedMotion && (ci->sharedAirTracks || (rangerMotionModel &&
+		cgs.media.rangerAirDetailAvailable && cg_afterliveRangerAirDetail.integer));
+	const int legsAnim = cent->currentState.legsAnim & ~ANIM_TOGGLEBIT;
 	if ( gait ) {
-		CG_PresentGait( cent, ci, gait, &legs );
+		CG_PresentGait( cent, ci, gait, &legs,
+			airDetail && (legsAnim == LEGS_LAND || legsAnim == LEGS_LANDB) );
 	} else {
 		cent->pe.gaitTransition.model = 0;
 	}
+	if ( sharedMotion ) {
+		CG_RangerDirectionalJump( cent, ci, &legs );
+		if ( airDetail ) {
+			CG_RangerRefineAirPose( &legs );
+		}
+	} else if ( localRangerOutfit ) {
+		cent->pe.rangerJumpAnim = 0;
+		cent->pe.rangerJumpBank = 0;
+	}
+	if (activeHook && ci->qcHookAnimated) {
+		const float sample = cent->pe.qcHookPlaying ?
+			fmodf(Com_Clamp(0, 60000, cg.time - cent->pe.qcHookStarted - 400) * .03f, 60) : 0;
+		legs.oldframe = (int)sample;
+		legs.frame = legs.oldframe + 1;
+		legs.backlerp = 1 - (sample - legs.oldframe);
+	}
+	if (ci->qcClutchFirst[2] && legs.hModel==ci->legsModel && !(cent->currentState.eFlags & EF_DEAD) &&
+	    !cg_noPlayerAnims.integer && cg_animSpeed.integer) {
+		const int left = cg.clutchDodge[clientNum].until-cg.time;
+		const int dir = cg.clutchDodge[clientNum].direction;
+		const qboolean active = left>0 && left<=230 && cent->currentState.groundEntityNum!=ENTITYNUM_NONE;
+		float fraction;
+		if (active) {
+			const float key = (230-left)*30.f/230;
+			legs.oldframe = ci->qcClutchFirst[2]+31*dir+(int)key;
+			legs.frame = legs.oldframe+1;
+			legs.backlerp = 1-(key-(int)key);
+		}
+		CG_TransitionPose(&cent->pe.qcClutchTransition[2],&legs,active ? dir+1 : 0,legs.frame,55,&fraction);
+	}
+	if (ci->qcTrailFirst[2] && legs.hModel == ci->legsModel && !(cent->currentState.eFlags & EF_DEAD) &&
+	    !cg_noPlayerAnims.integer && cg_animSpeed.integer) {
+		const playerState_t *ps = &cg.predictedPlayerState;
+		const qboolean local = cent == &cg.predictedPlayerEntity;
+		// Remote snapshots expose crouch and velocity, but no slide timer.
+		const qboolean sliding = cent->currentState.groundEntityNum != ENTITYNUM_NONE &&
+			(local ? ((ps->pm_flags & PMF_DUCKED) && ps->crouchSlideTime > 0) :
+			 (legsAnim == LEGS_WALKCR && VectorLengthSquared(cent->currentState.pos.trDelta) > 250*250));
+		if (!sliding) cent->pe.qcSlideStarted = 0;
+		else if (!cent->pe.qcSlideStarted || cent->pe.qcSlideStarted > cg.time) cent->pe.qcSlideStarted = cg.time;
+		CG_SlashSlide(&cent->pe,&legs,ci->qcTrailFirst[2],0,sliding);
+	} else cent->pe.qcSlideStarted = 0;
+	if (!ci->qcPilotFirst[0] || (cent->currentState.eFlags & EF_DEAD) || cg_noPlayerAnims.integer || !cg_animSpeed.integer) {
+		cent->pe.pilotStarted = cent->pe.pilotReleased = 0;
+	} else if (legs.hModel == ci->legsModel && (cent->pe.pilotStarted || cent->pe.pilotReleased)) {
+		CG_PilotSample(&cent->pe,ci->qcPilotFirst[2],&legs);
+	}
+	if (ci->qcRushFirst[2] && legs.hModel == ci->legsModel && cent->currentState.groundEntityNum != ENTITYNUM_NONE) {
+		const int elapsed = CG_RushTime(cent,ci);
+		if (elapsed >= 0 && (elapsed < AFTERLIVE_RUSH_DURATION || legsAnim == LEGS_IDLE))
+			CG_RushSample(&legs,cent->currentState.clientNum,elapsed,ci->qcRushFirst[2],0);
+	}
+	const qboolean connectedBody = ci->connectedBody &&
+		!( cent->currentState.eFlags & EF_DEAD ) &&
+		( cent->currentState.number != cg.clientNum || cg.renderingThirdPerson );
+	if ( connectedBody ) {
+		unleanedLegs = legs;
+		CG_LeanConnectedPelvis( cent, ci, gait, &legs );
+	}
+	if (ci->sharedAirTracks && cent->currentState.number == cg.clientNum && cg_debugAnim.integer == 5)
+		CG_Printf("SharedMotion %s %d %d %d\n", ci->modelName, legsAnim, legs.oldframe, legs.frame);
 	if (cg_debugAnim.integer == 3 && cent->currentState.number == cg.clientNum &&
 		cent->currentState.groundEntityNum != ENTITYNUM_NONE) CG_TraceRunContacts(cent, ci, &legs);
 	qboolean rangerRagdoll=cg_rangerRagdoll.integer && !Q_stricmp(ci->modelName,"iqm_rnw_rig");
@@ -3747,6 +4650,29 @@ void CG_Player( centity_t *cent ) {
 		legs.shaderRGBA[3] = 255;
 	}
 
+	const float viewPitch = AngleNormalize180( cg.refdefViewAngles[PITCH] );
+	qboolean drawEgoLegs = qfalse;
+	if ( cg_afterliveEgoLegs.integer && cgs.qcActive && rigifyTracks && !cg.renderingThirdPerson &&
+			cent == &cg.predictedPlayerEntity && cent->currentState.number == cg.clientNum &&
+			cg.predictedPlayerState.pm_type == PM_NORMAL &&
+			!(cg.predictedPlayerState.pm_flags & PMF_FOLLOW) && !(cent->currentState.eFlags & EF_DEAD) &&
+			legs.hModel ) {
+		// The shadow caster and its attached torso share the visible legs' transform.
+		const qboolean backwardStance = rangerMotionModel && gait && gait->anim == LEGS_RUN &&
+			gait->bank == (gait->cardinal ? GAIT_CARDINAL_BACK_BANK : 5);
+		CG_AlignEgoLegs( &legs, cent, backwardStance );
+		if ( viewPitch > 35.f ) {
+			refEntity_t ego = legs;
+			CG_FrameEgoLegs( &ego, viewPitch, rangerMotionModel != 0 );
+			ego.renderfx = (ego.renderfx & ~RF_THIRD_PERSON) | RF_FIRST_PERSON | RF_NOSHADOW;
+			CG_AddRefEntityWithPowerups( &ego, &cent->currentState, ci->team );
+			drawEgoLegs = qtrue;
+		}
+	}
+	if ( localRangerOutfit && cg_debugAnim.integer == 7 ) {
+		CG_Printf( "ranger_ego %d %.1f %d %d %d\n", cg.renderingThirdPerson,
+			viewPitch, drawEgoLegs, legs.oldframe, legs.frame );
+	}
 	CG_AddRefEntityWithPowerups( &legs, &cent->currentState, ci->team );
 
 	// if the model failed, allow the default nullmodel to be displayed
@@ -3772,18 +4698,71 @@ void CG_Player( centity_t *cent ) {
 	}
 
 	qboolean gripTransition = qfalse;
-	if ( ci->hasGripKickPoses && torso.hModel == ci->torsoModel ) {
+	refEntity_t qcArms = {0};
+	if (torso.hModel == ci->torsoModel && CG_IndexWeaponPose(cent, ci, &torso, &qcArms, activeHook)) {
+		if (ci->qcHookAnimated || ci->qcDualAnimated || ci->qcBerserkFirst[0] || ci->qcRushFirst[0] || ci->qcPilotFirst[0] ||
+		    (ci->qcSentryFirst[0] && ci->qcSentryFirst[1] && torso.oldframe >= ci->qcSentryFirst[0]) ||
+		    (ci->qcSwarmFirst[0] && ci->qcSwarmFirst[1] && torso.oldframe >= ci->qcSwarmFirst[0]) ||
+		    (ci->qcTotemFirst[0] && torso.oldframe >= ci->qcTotemFirst[0]))
+			abilityPose = qfalse; // Keep the connected waist and aim-driven head during the cast.
+		abilityPose |= ci->hasHookGripPose && cent->pe.qcHookBlend > 0;
+		cent->pe.gripTransition.model = 0;
+		cent->pe.supportModel = 0;
+	} else if ( ci->hasGripKickPoses && torso.hModel == ci->torsoModel ) {
 		CG_ApplyGripKick( &torso, cent );
 		CG_SupportTransition( cent, ci, &torso );
 		gripTransition = CG_PresentGrip( cent, &torso );
+		// The weapon entity has already switched models here. Keep the
+		// lowering/raising phase, but sample both hands on the displayed grip.
+		// Interpolating from the Gauntlet's free arm to a rifle's grip would
+		// otherwise leave its fore-end unsupported for the first 100 ms.
+		if (ci->qcGripTicks[0] && cg_weapons[cent->currentState.weapon].qcDefaultWeapon &&
+		    torso.frame >= 0 && torso.oldframe >= 0 &&
+		    torso.frame < 11*256 && torso.oldframe < 11*256 &&
+		    torso.frame%256 >= 134 && torso.frame%256 <= 156 &&
+		    torso.oldframe%256 >= 134 && torso.oldframe%256 <= 156) {
+			int equipped = 256 * CG_QCGripBank(cent->currentState.weapon);
+			torso.oldframe = equipped + torso.oldframe%256;
+			torso.frame = equipped + torso.frame%256;
+		}
 	} else {
 		cent->pe.gripTransition.model = 0;
 	}
     torso.customSkin = ci->torsoSkin;
+	if ( localRangerOutfit && cg_afterliveRangerTorso.integer ) {
+		torso.customSkin = CG_RangerOutfitSkin( "models/players/iqm_rnw_rig/upper_proleague.skin",
+			torso.customSkin, &cgs.media.rangerProLeagueTorso, &cgs.media.rangerProLeagueTorsoTried );
+	}
 
 	VectorCopy( cent->lerpOrigin, torso.lightingOrigin );
 
-	CG_PositionRotatedEntityOnTag( &torso, &legs, ci->legsModel, "tag_torso");
+	if ( connectedBody ) {
+		refEntity_t aimingTorso = torso;
+		/* Apply the large-angle bend around the player's lateral axis in
+		   world space. The animated waist tag can already be turned for
+		   the weapon stance; pitching in its frame produces a side bend. */
+		vec3_t relativeAngles, heading = { 0, cent->lerpAngles[YAW], 0 }, aimAxis[3];
+		float pitch = AngleNormalize180( cent->pe.torso.pitchAngle );
+		vectoangles( torso.axis[0], relativeAngles );
+		if ( !abilityPose ) {
+			relativeAngles[PITCH] = AngleSubtract( relativeAngles[PITCH], pitch );
+			relativeAngles[ROLL] = RAD2DEG( atan2f( torso.axis[1][2], torso.axis[2][2] ) );
+			AnglesToAxis( relativeAngles, aimingTorso.axis );
+		}
+		CG_PositionRotatedEntityOnTag( &aimingTorso, &unleanedLegs, legs.hModel, "tag_torso" );
+		CG_PositionRotatedEntityOnTag( &torso, &legs, legs.hModel, "tag_torso" );
+		AxisCopy( aimingTorso.axis, torso.axis );
+		if ( !abilityPose ) {
+			AnglesToAxis( heading, aimAxis );
+			float bend = Com_Clamp( -22, 30, pitch * .65f );
+			for ( int i = 0; i < 3; ++i ) {
+				RotatePointAroundVector( torso.axis[i], aimAxis[1], aimingTorso.axis[i], bend );
+			}
+		}
+	} else {
+		CG_PositionRotatedEntityOnTag( &torso, &legs,
+			rangerMotionModel ? rangerMotionModel : ci->legsModel, "tag_torso" );
+	}
 	if (cgs.media.athenaActiveLegs && legs.hModel == cgs.media.athenaActiveLegs)
 		CG_RecordHookHand(cent->currentState.clientNum, &torso);
 
@@ -3806,9 +4785,18 @@ void CG_Player( centity_t *cent ) {
 
 	if (cent->currentState.number == cg.clientNum) CG_TraceSupportHand(&torso,0,cent->currentState.weapon);
 	CG_AddRefEntityWithPowerups( &torso, &cent->currentState, ci->team );
+	if ( cg_debugAnim.integer == 4 && cg.renderingThirdPerson && cent->currentState.number == cg.clientNum ) {
+		CG_Printf("RosterPose %d 0 %s %d %d %d %d %d %d %d %d\n", cg.time, ci->modelName,
+			legs.frame, legsAnim, cent->currentState.weapon, torso.hModel, torso.oldframe, torso.frame,
+			torso.hModel == ci->qcPoseModel[0], abilityPose);
+	}
 	if (cent == &cg.predictedPlayerEntity && !cg.renderingThirdPerson) {
 		cg.viewTorso = torso;
+		cg.viewQCArms = qcArms;
+		cg.viewQCHook = activeHook;
 		cg.viewTorsoFrame = cg.clientFrame;
+		cg.viewRosterLegsFrame = legs.frame;
+		cg.viewRosterAbility = abilityPose;
 		cg.viewGripTransition = gripTransition;
 	}
 
@@ -4024,10 +5012,66 @@ void CG_Player( centity_t *cent ) {
 		return;
 	}
 	head.customSkin = ci->headSkin;
+	if (ci->qcAcidHead && torso.hModel == ci->qcPoseModel[0] && abilityPose) {
+		int first = ci->qcAcidFirst[0] + CG_QCGripBank(cent->currentState.weapon)*31;
+		if (torso.oldframe >= first && torso.frame < first+31 && torso.frame >= first && torso.oldframe < first+31) {
+			head.hModel = ci->qcAcidHead;
+			head.oldframe = torso.oldframe-first;
+			head.frame = torso.frame-first;
+			head.backlerp = torso.backlerp;
+			if (cg_debugAnim.integer == 4 && cg.renderingThirdPerson && cent->currentState.number == cg.clientNum)
+				CG_Printf("RosterAcidJaw %d %d\n", head.oldframe, head.frame);
+		}
+	}
+
+	// Local AfterLive prototype. Keep the existing body animations and tag_head.
+	if ( localRangerOutfit && cg_afterliveRangerHelmet.integer ) {
+		if ( !cgs.media.rangerSwapHelmetTried ) {
+			cgs.media.rangerSwapHelmetTried = qtrue;
+			cgs.media.rangerSwapHelmet = trap_R_RegisterModel(
+				"models/players/iqm_rnw_rig/afterlive_helmet.iqm" );
+		}
+		if ( cgs.media.rangerSwapHelmet ) {
+			head.hModel = cgs.media.rangerSwapHelmet;
+			head.customSkin = 0;
+		}
+	}
 
 	VectorCopy( cent->lerpOrigin, head.lightingOrigin );
 
-	CG_PositionRotatedEntityOnTag( &head, &torso, ci->torsoModel, "tag_head");
+	CG_PositionRotatedEntityOnTag( &head, &torso, torso.hModel, "tag_head");
+	if ( connectedBody && !abilityPose ) {
+		/* The animated tag supplies the collar position. The aim supplies heading. */
+		const float scale = VectorLength( torso.axis[0] );
+		vec3_t aim = { Com_Clamp( -52, 60, AngleNormalize180( cent->lerpAngles[PITCH] ) ),
+			cent->lerpAngles[YAW], 0 };
+		AnglesToAxis( aim, head.axis );
+		for ( int i = 0; i < 3; ++i ) {
+			VectorScale( head.axis[i], scale, head.axis[i] );
+		}
+	}
+	if ( connectedBody && torso.hModel == ci->qcPoseModel[0] ) {
+		orientation_t collar, offset;
+		if ( trap_R_LerpTag( &offset, torso.hModel, 0, 0, 0, "tag_sorlag_head_offset" ) &&
+		     trap_R_LerpTag( &collar, torso.hModel, torso.oldframe, torso.frame,
+				1 - torso.backlerp, "tag_sorlag_collar" ) ) {
+			VectorCopy( torso.origin, head.origin );
+			for ( int i = 0; i < 3; ++i ) {
+				VectorMA( head.origin, collar.origin[i], torso.axis[i], head.origin );
+				VectorMA( head.origin, -offset.origin[i], head.axis[i], head.origin );
+			}
+		}
+	}
+	if ( localRangerOutfit && cg_debugAnim.integer == 5 ) {
+		CG_Printf( "ranger_motion %d %d %d %d %d %d %d %d\n",
+			cg.time, cent->currentState.groundEntityNum,
+			cent->currentState.legsAnim & ~ANIM_TOGGLEBIT, legs.oldframe, legs.frame,
+			head.hModel == cgs.media.rangerSwapHelmet, torso.customSkin == cgs.media.rangerProLeagueTorso,
+			legs.customSkin == cgs.media.rangerProLeagueLegs );
+		CG_Printf( "ranger_travel %d %d %d %d\n", cg.time, (int)cent->currentState.angles2[YAW],
+			(int)sqrtf(Square(cent->currentState.pos.trDelta[0]) + Square(cent->currentState.pos.trDelta[1])),
+			rangerMotionModel != 0 );
+	}
 
 	// retail 0x10042a83: outside demos the server's head scale applies,
 	// lowering the head by 24 * (1 - g_playerheadScaleOffset)

@@ -330,6 +330,8 @@ qboolean CG_DrawAfterliveFlame( centity_t *cent ) {
 	}
 	if ( cent->currentState.generic1 == AFTERLIVE_FLAME_MARKER ) {
 		FlameBall( cent );
+		if (cg_debugAnim.integer == 4 && cent->currentState.otherEntityNum == cg.clientNum)
+			CG_Printf("FlameProjectile %d %d %d\n", cg.time, !cg.renderingThirdPerson, cent->currentState.time2);
 		return qtrue;
 	}
 	if ( cent->currentState.generic1 == AFTERLIVE_FIRE_MARKER ) {

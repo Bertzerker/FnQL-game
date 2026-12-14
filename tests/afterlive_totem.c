@@ -20,6 +20,8 @@ gentity_t g_entities[MAX_GENTITIES];
 static gclient_t clients[3];
 static afterliveClass_t galena = { .active = AL_ACTIVE_TOTEM };
 static int lava, teams[3];
+static gentity_t *cleansed;
+void G_AfterliveCleanse( gentity_t *ent ) { cleansed = ent; }
 
 const afterliveClass_t *G_AfterliveClass( const gentity_t *ent ) { return ent == &g_entities[0] ? &galena : NULL; }
 qboolean OnSameTeam( gentity_t *a, gentity_t *b ) {
@@ -159,7 +161,7 @@ int main( void ) {
 	galenaEnt->health = 40;
 	VectorCopy( totem->r.currentOrigin, galenaEnt->client->ps.origin );
 	Run( 1200 );
-	CHECK( galenaEnt->health == 90 );
+	CHECK( galenaEnt->health == 90 && cleansed == galenaEnt );
 	Run( 500 );
 	CHECK( galenaEnt->health == 90 && Totems( &count ) && count == 1 );
 
@@ -193,7 +195,7 @@ int main( void ) {
 	totem = Totems( &count );
 	VectorCopy( totem->r.currentOrigin, ally->client->ps.origin );
 	Run( 200 );
-	CHECK( ally->health == 95 );
+	CHECK( ally->health == 95 && cleansed == ally );
 	enemy->health = 100;
 	VectorCopy( totem->r.currentOrigin, enemy->client->ps.origin );
 	Run( 200 );

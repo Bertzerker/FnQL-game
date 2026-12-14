@@ -16,8 +16,7 @@ Quake Champions values, final client 1.31 (September 2026):
   Flame Strike  45 s cooldown, 0.125 s windup, three fireballs in a fan;
                 pressing again before impact merges them into one blast.
                 25 direct, 10..25 splash in 120 u (QC wiki).
-  Burn          9 damage per second for 5 s, refreshed, never stacked
-                (Season 30 changelog, June 2026).
+  AfterLive burn: 10 base damage per second for 10 s; contact refreshes it.
   Ground fire   3 s behind the fireballs, checked every 250 ms
                 (wiki; Season 28 changelog, November 2025).
   Forged Skin   immune to fire and lava (wiki).
@@ -43,9 +42,9 @@ published; they are estimated from QC footage.
 #define FLAME_FIRE_SPACING 72.0f
 #define FLAME_FIRE_DROP 96.0f
 #define FLAME_FIRE_INTERVAL 250
-#define FLAME_BURN_DAMAGE 9
+#define FLAME_BURN_DAMAGE 10
 #define FLAME_BURN_TICK 1000
-#define FLAME_BURN_TIME 5000
+#define FLAME_BURN_TIME 10000
 #define FLAME_ARMOR_CAP 100
 #define FLAME_CAST_ANIM_TIME 400
 
@@ -114,7 +113,7 @@ static qboolean FireDamage( gentity_t *inflictor, gentity_t *owner, gentity_t *t
 	health = target->health;
 	armor = target->client->ps.stats[STAT_ARMOR];
 	G_Damage( target, inflictor, owner ? owner : &g_entities[ENTITYNUM_WORLD], NULL, (float *)point,
-		damage, flags, MOD_UNKNOWN );
+		damage, flags | DAMAGE_ABILITY_PLUM, MOD_UNKNOWN );
 	dealt = health - ( target->health > 0 ? target->health : 0 ) + armor - target->client->ps.stats[STAT_ARMOR];
 	if ( dealt > 0 && owner && owner != target ) {
 		TemperSteel( owner, dealt );
@@ -149,8 +148,10 @@ void G_AfterliveCharring( gentity_t *target, gentity_t *attacker, int mod ) {
 	}
 }
 
-void G_AfterliveExtinguish( gentity_t *ent ) {
-	if ( ent->client && ent->client->afterliveBurnUntil ) {
+void G_AfterliveCleanse( gentity_t *ent ) {
+	if ( !ent->client ) return;
+	ent->client->afterlivePoisonUntil = 0;
+	if ( ent->client->afterliveBurnUntil ) {
 		ent->client->afterliveBurnUntil = 0;
 		SendBurn( ent );
 	}
@@ -186,7 +187,6 @@ static void Splash( gentity_t *inflictor, gentity_t *owner, const vec3_t origin,
 				DAMAGE_RADIUS ) ) {
 			G_LogPrintf( "AfterliveFlame: %i splash %i\n", owner ? owner->s.number : -1, i );
 		}
-		Ignite( target, owner );
 	}
 }
 
@@ -291,9 +291,6 @@ static void FlameImpact( gentity_t *ball, const trace_t *hit ) {
 	FlameEvent( hit->endpos, hit->plane.normal, AFTERLIVE_FLAME_MARKER );
 	if ( other->client && FireDamage( ball, owner, other, hit->endpos, FLAME_DIRECT_DAMAGE, 0 ) ) {
 		G_LogPrintf( "AfterliveFlame: %i hit %i\n", owner ? owner->s.number : -1, other->s.number );
-	}
-	if ( other->client ) {
-		Ignite( other, owner );
 	}
 	Splash( ball, owner, hit->endpos, other->client ? other : NULL );
 	VectorMA( hit->endpos, 8.0f, hit->plane.normal, up );
@@ -432,11 +429,11 @@ void G_UpdateAfterliveFlame( gentity_t *ent ) {
 	gclient_t *client = ent->client;
 
 	if ( client->afterliveBurnUntil ) {
-		if ( ent->health <= 0 || client->afterliveBurnUntil <= level.time
+		if ( ent->health <= 0 || ( level.time >= client->afterliveBurnUntil && client->afterliveBurnNextTick > client->afterliveBurnUntil )
 			|| client->sess.sessionTeam == TEAM_SPECTATOR ) {
 			client->afterliveBurnUntil = 0;
 			SendBurn( ent );
-		} else if ( level.time >= client->afterliveBurnNextTick ) {
+		} else if ( level.time >= client->afterliveBurnNextTick && client->afterliveBurnNextTick <= client->afterliveBurnUntil ) {
 			gentity_t *owner = &g_entities[client->afterliveBurnOwner];
 			if ( client->afterliveBurnOwner >= MAX_CLIENTS || !owner->inuse || !owner->client
 				|| owner->client->pers.enterTime != client->afterliveBurnOwnerTime ) {
@@ -445,6 +442,10 @@ void G_UpdateAfterliveFlame( gentity_t *ent ) {
 			client->afterliveBurnNextTick += FLAME_BURN_TICK;
 			FireDamage( owner ? owner : ent, owner, ent, ent->r.currentOrigin, FLAME_BURN_DAMAGE, DAMAGE_NO_KNOCKBACK );
 		}
+	}
+	if ( client->afterliveFlameMergeAt && level.time >= client->afterliveFlameMergeAt ) {
+		client->afterliveFlameMergeAt = 0;
+		if ( FlameAvailable( ent ) ) MergeFlames( ent );
 	}
 	if ( client->afterliveFlameLaunchAt && level.time >= client->afterliveFlameLaunchAt ) {
 		client->afterliveFlameLaunchAt = 0;
@@ -459,8 +460,9 @@ void G_ResetAfterliveFlame( gentity_t *ent ) {
 	if ( !ent->client ) {
 		return;
 	}
+	ent->client->afterliveFlameMergeAt = 0;
 	ent->client->afterliveFlameLaunchAt = 0;
-	G_AfterliveExtinguish( ent );
+	G_AfterliveCleanse( ent );
 }
 
 void G_AfterliveFlameCommand( gentity_t *ent, qboolean statusOnly ) {
@@ -471,8 +473,13 @@ void G_AfterliveFlameCommand( gentity_t *ent, qboolean statusOnly ) {
 		trap_SendServerCommand( ent->s.number, "print \"Flame Strike unavailable.\n\"" );
 		return;
 	}
-	if ( !statusOnly && MergeFlames( ent ) ) {
-		return;
+	if ( !statusOnly ) {
+		for ( int i = 0; i < AFTERLIVE_FLAME_COUNT; i++ ) {
+			if ( client->afterliveFlames[i] ) {
+				if ( !client->afterliveFlameMergeAt ) client->afterliveFlameMergeAt = level.time + FLAME_WINDUP;
+				return;
+			}
+		}
 	}
 	if ( statusOnly || cooldown > 0 || client->afterliveFlameLaunchAt ) {
 		trap_SendServerCommand( ent->s.number, va( "print \"Flame Strike: %s (%i ms).\n\"",

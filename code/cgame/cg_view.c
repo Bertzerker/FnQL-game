@@ -3,6 +3,7 @@
 // cg_view.c -- setup all the parameters (position, angle, etc)
 // for a 3D rendering
 #include "cg_local.h"
+#include "../ui/keycodes.h"
 #ifdef MISSIONPACK
 #include "../ui/ui_shared.h"
 extern displayContextDef_t cgDC;
@@ -488,13 +489,20 @@ static void CG_OffsetFirstPersonView( void ) {
 
 	// add fall height
 	delta = cg.time - cg.landTime;
-	if ( delta < LAND_DEFLECT_TIME ) {
-		f = delta / LAND_DEFLECT_TIME;
-		cg.refdef.vieworg[2] += cg.landChange * f;
-	} else if ( delta < LAND_DEFLECT_TIME + LAND_RETURN_TIME ) {
-		delta -= LAND_DEFLECT_TIME;
-		f = 1.0 - ( delta / LAND_RETURN_TIME );
-		cg.refdef.vieworg[2] += cg.landChange * f;
+	if ( delta >= 0 && delta < LAND_DEFLECT_TIME + LAND_RETURN_TIME ) {
+		float dip = cg.landChange;
+		if ( cg_afterliveEgoCamera.integer && cg_afterliveEgoLegs.integer && cgs.qcActive &&
+				!cg.zoomed && cg.predictedPlayerState.pm_type == PM_NORMAL &&
+				!(cg.predictedPlayerState.pm_flags & PMF_FOLLOW) &&
+				!Q_stricmp( cgs.clientinfo[cg.clientNum].modelName, "iqm_rnw_rig" ) ) {
+			// A hard landing can lower the eye by 24 units while the rig is
+			// already crouched. Keep a little head movement above the leg armor.
+			const float lowestEye = cg.egoBodyOrigin[2] + CROUCH_VIEWHEIGHT - 4.f;
+			dip = Com_Clamp( dip, 0.f, lowestEye - origin[2] );
+		}
+		f = delta < LAND_DEFLECT_TIME ? delta / LAND_DEFLECT_TIME :
+			1.f - (delta - LAND_DEFLECT_TIME) / LAND_RETURN_TIME;
+		origin[2] += dip * f;
 	}
 
 	// add step offset
@@ -630,6 +638,125 @@ static void CG_FilterViewAngles( vec3_t angles ) {
 	head = ( head + 1 ) & 31;
 }
 
+static qboolean CG_AnimationCameraActive( const playerState_t *ps ) {
+	return cg_animCamera.integer && ps->clientNum == cg.clientNum &&
+		ps->pm_type == PM_NORMAL && !( ps->pm_flags & PMF_FOLLOW );
+}
+
+static void CG_MoveAnimationCamera( vec3_t offset ) {
+	vec3_t direction, next, fromFocus;
+	float step;
+	char enabled[8];
+
+	if ( !cgs.localServer || trap_Key_GetCatcher() ) {
+		return;
+	}
+	trap_Cvar_VariableStringBuffer( "cg_animCameraKeys", enabled, sizeof( enabled ) );
+	if ( !atoi( enabled ) ) {
+		return;
+	}
+	VectorSet( direction,
+		trap_Key_IsDown( K_UPARROW ) - trap_Key_IsDown( K_DOWNARROW ),
+		trap_Key_IsDown( K_RIGHTARROW ) - trap_Key_IsDown( K_LEFTARROW ),
+		trap_Key_IsDown( '.' ) - trap_Key_IsDown( ',' ) );
+	if ( !VectorNormalize( direction ) ) {
+		return;
+	}
+	step = 120.0f * Com_Clamp( 0, 50, cg.frametime ) / 1000.0f;
+	VectorMA( offset, step, direction, next );
+	VectorCopy( next, fromFocus );
+	fromFocus[2] -= cg_animCameraFocusZ.value;
+	if ( VectorLengthSquared( next ) <= Square( 640 ) &&
+	     VectorLengthSquared( fromFocus ) >= Square( 24 ) ) {
+		VectorCopy( next, offset );
+		trap_Cvar_Set( "cg_animCameraOffset", va( "%.3f %.3f %.3f", offset[0], offset[1], offset[2] ) );
+	}
+}
+
+static qboolean CG_OffsetAnimationCamera( const playerState_t *ps ) {
+	static const vec3_t presets[] = {
+		{ 128, 0, 8 }, { 0, -128, 8 }, { 0, 128, 8 }, { -128, 0, 8 }
+	};
+	static const vec3_t mins = { -4, -4, -4 };
+	static const vec3_t maxs = { 4, 4, 4 };
+	const int mode = cg_animCamera.integer;
+	qboolean world = qfalse;
+	vec3_t offset, focus, camera, toward;
+	trace_t trace;
+	char extra;
+
+	VectorCopy( presets[0], offset );
+	if ( mode >= 1 && mode <= ARRAY_LEN(presets) ) {
+		VectorCopy( presets[mode - 1], offset );
+	} else if ( mode == 5 ) {
+		vec3_t custom;
+		if ( sscanf( cg_animCameraOffset.string, "%f %f %f %c",
+				&custom[0], &custom[1], &custom[2], &extra ) == 3 &&
+				VectorLengthSquared( custom ) <= Square(640) ) {
+			VectorCopy( custom, offset );
+			world = cg_animCameraWorld.integer != 0;
+		}
+		CG_MoveAnimationCamera( offset );
+	}
+
+	VectorCopy( cg.refdef.vieworg, focus );
+	focus[2] += cg_animCameraFocusZ.value;
+	VectorCopy( cg.refdef.vieworg, camera );
+	if ( world ) {
+		VectorAdd( camera, offset, camera );
+	} else {
+		vec3_t yawAngles = { 0, ps->viewangles[YAW], 0 };
+		vec3_t forward, right;
+		AngleVectors( yawAngles, forward, right, NULL );
+		VectorMA( camera, offset[0], forward, camera );
+		VectorMA( camera, offset[1], right, camera );
+		camera[2] += offset[2];
+	}
+	VectorSubtract( focus, camera, toward );
+	if ( VectorLengthSquared( toward ) < Square(24) ) {
+		return qfalse;
+	}
+	CG_Trace( &trace, focus, mins, maxs, camera, ps->clientNum, MASK_SOLID );
+	VectorSubtract( focus, trace.endpos, toward );
+	if ( trace.startsolid || trace.allsolid || VectorLengthSquared( toward ) < Square(24) ) {
+		return qfalse;
+	}
+	VectorCopy( trace.endpos, cg.refdef.vieworg );
+	vectoangles( toward, cg.refdefViewAngles );
+	if ( cg_debugAnim.integer == 6 ) {
+		CG_Printf( "animcamera %d %d %d %.3f %.1f %.1f %.1f %.1f\n", mode, world,
+			trap_Milliseconds(), trace.fraction, cg.refdef.vieworg[0] - focus[0],
+			cg.refdef.vieworg[1] - focus[1], cg.refdef.vieworg[2] - focus[2], cg.refdefViewAngles[YAW] );
+	}
+	return qtrue;
+}
+
+static void CG_OffsetAfterliveEye( const playerState_t *ps ) {
+	const vec3_t yawAngles = { 0, cg.refdefViewAngles[YAW], 0 };
+	vec3_t offset = { 0, 0, 0 };
+	vec3_t custom, forward, right, destination;
+	trace_t collision;
+	static const vec3_t mins = { -2, -2, -2 }, maxs = { 2, 2, 2 };
+	char extra;
+
+	if ( !cg_afterliveEgoCamera.integer || !cgs.qcActive || ps->pm_type != PM_NORMAL ||
+			ps->clientNum != cg.clientNum || (ps->pm_flags & PMF_FOLLOW) || cg.zoomed ) {
+		return;
+	}
+	if ( sscanf( cg_animEyeOffset.string, "%f %f %f %c", &custom[0], &custom[1], &custom[2], &extra ) == 3 &&
+			VectorLengthSquared( custom ) <= Square(24) ) {
+		VectorCopy( custom, offset );
+	}
+	AngleVectors( yawAngles, forward, right, NULL );
+	VectorMA( cg.refdef.vieworg, offset[0], forward, destination );
+	VectorMA( destination, offset[1], right, destination );
+	destination[2] += offset[2];
+	if ( !VectorCompare( destination, cg.refdef.vieworg ) ) {
+		CG_Trace( &collision, cg.refdef.vieworg, mins, maxs, destination, ps->clientNum, MASK_SOLID );
+		if ( !collision.startsolid && !collision.allsolid ) VectorCopy( collision.endpos, cg.refdef.vieworg );
+	}
+}
+
 static int CG_CalcViewValues( void ) {
 	playerState_t	*ps;
 
@@ -657,7 +784,7 @@ static int CG_CalcViewValues( void ) {
 		}
 	}
 */
-	if ( cg.afterlivePeekerNum ) {
+	if ( cg.afterlivePeekerNum && !cg.peekerBodyView ) {
 		const centity_t *drone = &cg_entities[cg.afterlivePeekerNum];
 		const entityState_t *s = &drone->currentState;
 		usercmd_t cmd;
@@ -695,10 +822,10 @@ static int CG_CalcViewValues( void ) {
 
 
 	VectorCopy( ps->origin, cg.refdef.vieworg );
-	if ( cg_filter_angles.integer ) {
-		CG_FilterViewAngles( cg.predictedPlayerState.viewangles );
-	}
 	VectorCopy( ps->viewangles, cg.refdefViewAngles );
+	if ( cg_filter_angles.integer ) {
+		CG_FilterViewAngles( cg.refdefViewAngles );
+	}
 
 	if (cg_cameraOrbit.integer) {
 		if (cg.time > cg.nextOrbitTime) {
@@ -720,14 +847,18 @@ static int CG_CalcViewValues( void ) {
 		}
 	}
 
-	if ( cg.renderingThirdPerson ) {
+	const qboolean animationCamera = CG_AnimationCameraActive( ps ) && CG_OffsetAnimationCamera( ps );
+	if ( cg.renderingThirdPerson && !animationCamera ) {
 		// back away from character
 		CG_OffsetThirdPersonView();
 		if ((cg_eisenRagdoll.integer == 2 || cg_rangerRagdoll.integer == 2 || cg_anarkiRagdoll.integer == 2 || cg_athenaRagdoll.integer == 2 || cg_bjRagdoll.integer == 2 || cg_clutchRagdoll.integer == 2 || cg_deathknightRagdoll.integer == 2 || cg_doomslayerRagdoll.integer == 2 || cg_galenaRagdoll.integer == 2 || cg_keelRagdoll.integer == 2 || cg_nyxRagdoll.integer == 2 || cg_scalebearerRagdoll.integer == 2 || cg_slashRagdoll.integer == 2 || cg_sorlagRagdoll.integer == 2 || cg_stroggRagdoll.integer == 2 || cg_visorRagdoll.integer == 2) && cg.predictedPlayerState.pm_type == PM_DEAD)
 			CG_RagdollTestCamera();
-	} else {
+	} else if ( !cg.renderingThirdPerson ) {
+		// Both eye and lower body start at the same prediction-corrected origin.
+		VectorCopy( cg.refdef.vieworg, cg.egoBodyOrigin );
 		// offset for local bobbing and kicks
 		CG_OffsetFirstPersonView();
+		CG_OffsetAfterliveEye( ps );
 	}
 
 	// position eye relative to origin
@@ -883,6 +1014,7 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 		CG_FirstFrame();
 
 	cg.afterlivePeekerNum = 0;
+	cg.peekerBodyView = qfalse;
 	if ( cg.snap->ps.clientNum == cg.clientNum && cg.snap->ps.pm_type == PM_NORMAL ) {
 		int i;
 		for ( i = 0; i < cg.snap->numEntities; ++i ) {
@@ -890,6 +1022,12 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 			if ( s->eType == ET_GENERAL && s->generic1 == AFTERLIVE_PILOTED_PEEKER &&
 				s->otherEntityNum == cg.clientNum ) {
 				cg.afterlivePeekerNum = s->number;
+				if (cgs.clientinfo[cg.clientNum].qcPilotFirst[0]) {
+					const int elapsed = cg.time - (s->time - PEEKER_FLIGHT_MSEC);
+					// Keep prediction in drone mode. Only the rendered camera waits
+					// for the 30-key hand deployment or follows the developer view.
+					cg.peekerBodyView = elapsed < 967 || CG_AnimationCameraActive(&cg.snap->ps);
+				}
 				break;
 			}
 		}
@@ -899,7 +1037,8 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 	CG_PredictPlayerState();
 
 	// decide on third person view
-	cg.renderingThirdPerson = cg.afterlivePeekerNum || cg_thirdPerson.integer || (cg.snap->ps.stats[STAT_HEALTH] <= 0);
+	cg.renderingThirdPerson = (cg.afterlivePeekerNum && !cg.peekerBodyView) || cg_thirdPerson.integer ||
+		CG_AnimationCameraActive( &cg.predictedPlayerState ) || (cg.snap->ps.stats[STAT_HEALTH] <= 0);
 
 	CG_TrackClientTeamChange();
 
@@ -945,7 +1084,8 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 		CG_AddWarpath();
 	}
 	CG_UpdateWeaponSelection();
-	if ( !cg.afterlivePeekerNum ) CG_AddViewWeapon( &cg.predictedPlayerState );
+	if ( !cg.afterlivePeekerNum || cg.peekerBodyView ) CG_AddViewWeapon( &cg.predictedPlayerState );
+	else if ( cg_debugAnim.integer == 4 ) CG_Printf("RosterPeeker %d\n", cg.time);
 	CG_FinishViewHook();
 
 	// add buffered sounds

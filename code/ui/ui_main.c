@@ -13,6 +13,7 @@ USER INTERFACE MAIN
 
 #include "ui_local.h"
 #include "ui_native.h"
+#include "ui_hud_editor.h"
 #include "../../version/fnql_game_version.h"
 
 uiInfo_t uiInfo;
@@ -150,6 +151,7 @@ qboolean _UI_IsFullscreen( void );
 
 void AssetCache() {
 	int n;
+	UI_QLRegisterIcons();
 	//if (Assets.textFont == NULL) {
 	//}
 	//Assets.background = trap_R_RegisterShaderNoMip( ASSET_BACKGROUND );
@@ -1665,8 +1667,10 @@ static void UI_DrawGLInfo(rectDef_t *rect, float scale, vec4_t color, int textSt
 
 // FIXME: table drive
 //
-/* Private owner draw for the AfterLive character picker. */
+/* Private owner draw for the AfterLive character picker and crosshair maker. */
 #define AL_CHARACTER_PREVIEW 8001
+#define AL_CROSSHAIR_PREVIEW 8002
+#define AL_CROSSHAIR_SWATCH 8003
 
 typedef struct {
 	const char *menu, *item;
@@ -1710,14 +1714,9 @@ static qboolean UI_ChampionPath(const char *value, char *path, int size) {
 	return qfalse;
 }
 
-static const char *UI_OutfitSkin(const char *path) {
-	const char *slash = strchr(path, '/');
-	return slash && slash[1] ? slash + 1 : "default";
-}
-
 static qboolean UI_SelectableSkin(const char *skin) {
 	return !strcmp(skin, "default") || !strcmp(skin, "color") ||
-		!strcmp(skin, "sport") || !strcmp(skin, "fullbright");
+		!strcmp(skin, "bright") || !strcmp(skin, "fullbright");
 }
 
 /* A class can be saved under its legacy gameplay slot or its QC asset name. */
@@ -1780,8 +1779,7 @@ static void UI_RegisterCharacterChoice(const characterChoice_t *choice) {
 	memset(pi, 0, sizeof(*pi));
 	if (champion && !UI_ChampionPath(choice->head, headAsset, sizeof(headAsset)))
 		Q_strncpyz(headAsset, bodyAsset, sizeof(headAsset));
-	characterPreview.loaded = champion && (UI_RegisterChampionRig(pi, bodyAsset, headAsset) ||
-		UI_RegisterPreviewModel(pi, bodyAsset, headAsset, "", qtrue));
+	characterPreview.loaded = champion && UI_RegisterChampionRig(pi, bodyAsset, headAsset);
 	if (characterPreview.loaded) {
 		pi->pendingWeapon = -1;
 		pi->tintColors = qtrue;
@@ -1893,6 +1891,182 @@ static void UI_DrawCharacterPreview(rectDef_t rect) {
 		va("Skin: %s", UI_OutfitSkin(choice.model)), 0, 0, 0);
 }
 
+static void UI_CrosshairColorEntry(int index, vec4_t color) {
+	static const float palette[26][3] = {
+		{ 1, 0, 0 }, { 1, 0.2734375f, 0 }, { 1, 0.5f, 0 }, { 1, 0.734375f, 0 }, { 1, 1, 0 },
+		{ 0.734375f, 1, 0 }, { 0.5f, 1, 0 }, { 0.2734375f, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0.2734375f },
+		{ 0, 1, 0.5f }, { 0, 1, 0.734375f }, { 0, 1, 1 }, { 0, 0.734375f, 1 }, { 0, 0.5f, 1 },
+		{ 0, 0.2734375f, 1 }, { 0, 0, 1 }, { 0.2734375f, 0, 1 }, { 0.5f, 0, 1 }, { 0.734375f, 0, 1 },
+		{ 1, 0, 1 }, { 1, 0, 0.734375f }, { 1, 0, 0.5f }, { 1, 0, 0.2734375f }, { 1, 1, 1 },
+		{ 0.5f, 0.5f, 0.5f }
+	};
+	int entry = index - 1;
+	if (entry < 0 || entry > 25) entry = 0;
+	VectorCopy(palette[entry], color);
+	color[3] = 1.0f;
+}
+
+static const char *UI_CrosshairLayerVar(int layer, const char *suffix) {
+	return layer <= 1 ? va("cg_crosshair%s", suffix) : va("cg_crosshair%d%s", layer, suffix);
+}
+
+static void UI_DrawCrosshairPreviewChecker(rectDef_t rect, const vec4_t a, const vec4_t b, int tile) {
+	float x, y;
+	uiInfo.uiDC.fillRect(rect.x, rect.y, rect.w, rect.h, a);
+	for (y = 0; y < rect.h; y += (float)tile) {
+		float h = rect.h - y < (float)tile ? rect.h - y : (float)tile;
+		int row = (int)(y / (float)tile);
+		for (x = (float)((row & 1) * tile); x < rect.w; x += (float)(tile * 2)) {
+			float w = rect.w - x < (float)tile ? rect.w - x : (float)tile;
+			uiInfo.uiDC.fillRect(rect.x + x, rect.y + y, w, h, b);
+		}
+	}
+}
+
+static void UI_DrawCrosshairPreview(rectDef_t rect) {
+	static const vec4_t bgColors[3][2] = {
+		{ { 0.06f, 0.08f, 0.11f, 1.0f }, { 0.10f, 0.13f, 0.18f, 1.0f } },
+		{ { 0.26f, 0.22f, 0.18f, 1.0f }, { 0.32f, 0.28f, 0.23f, 1.0f } },
+		{ { 0.72f, 0.80f, 0.88f, 1.0f }, { 0.62f, 0.71f, 0.80f, 1.0f } }
+	};
+	static const float twoPi = 6.283185307f;
+	int bg = (int)trap_Cvar_VariableValue("ui_xhPreviewBg");
+	int simMode = (int)trap_Cvar_VariableValue("ui_xhSimMode");
+	int hitStyle = (int)trap_Cvar_VariableValue("cg_crosshairHitStyle");
+	float hitTime = trap_Cvar_VariableValue("cg_crosshairHitTime");
+	int hitPulse = (int)trap_Cvar_VariableValue("cg_crosshairPulse");
+	float sharedThick = trap_Cvar_VariableValue("cg_crosshairOutlineThickness");
+	int simElapsed = uiInfo.uiDC.realTime % 700;
+	int layer;
+
+	if (bg < 0 || bg > 2) bg = 0;
+	UI_DrawCrosshairPreviewChecker(rect, bgColors[bg][0], bgColors[bg][1], 16);
+
+	if ((int)trap_Cvar_VariableValue("ui_xhGrid") != 0) {
+		vec4_t gridColor = { 1.0f, 1.0f, 1.0f, bg == 2 ? 0.24f : 0.14f };
+		uiInfo.uiDC.fillRect(rect.x, rect.y + rect.h * 0.5f - 0.5f, rect.w, 1.0f, gridColor);
+		uiInfo.uiDC.fillRect(rect.x + rect.w * 0.5f - 0.5f, rect.y, 1.0f, rect.h, gridColor);
+	}
+
+	for (layer = 1; layer <= 3; ++layer) {
+		const char *idxName = layer == 1 ? "cg_drawCrosshair" : va("cg_drawCrosshair%d", layer);
+		int index = (int)trap_Cvar_VariableValue(idxName);
+		int healthMode, colorIdx, outlineOn, react;
+		float size, brightness, alpha, ox, oy, thick, drawX, drawY, maxDim;
+		vec4_t tint;
+		qhandle_t shader;
+
+		if (index <= 0 || index % 30 == 0) continue;
+		index = (index % 30 - 1 + 29) % 29 + 1;
+		shader = uiInfo.uiDC.Assets.crosshairShader[index];
+		if (!shader) continue;
+
+		size = trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "Size"));
+		if (size <= 0.0f) continue;
+
+		alpha = trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "Alpha"));
+		if (alpha <= 0.0f) alpha = (layer == 1 && !UI_Cvar_VariableString("cg_crosshairAlpha")[0]) ? 1.0f : alpha;
+		if (alpha < 0.0f) alpha = 0.0f;
+		if (alpha > 1.0f) alpha = 1.0f;
+		if (alpha <= 0.0f) continue;
+
+		healthMode = (int)trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "Health"));
+		colorIdx = (int)trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "Color"));
+		brightness = trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "Brightness"));
+		if (healthMode) {
+			tint[0] = 0.35f; tint[1] = 1.0f; tint[2] = 0.35f; tint[3] = 1.0f;
+		} else {
+			UI_CrosshairColorEntry(colorIdx, tint);
+		}
+		tint[0] *= brightness;
+		tint[1] *= brightness;
+		tint[2] *= brightness;
+		tint[3] = alpha;
+
+		react = (int)trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "React")) & 3;
+		if (simMode == 1 && (react & 1) && hitStyle >= 1 && hitStyle <= 8 && hitTime > 0.0f && (float)simElapsed < hitTime) {
+			float f = (float)simElapsed / hitTime;
+			qboolean grow = (hitStyle >= 3);
+			qboolean fixed = (hitStyle >= 6);
+			qboolean tintHit = (hitStyle == 1 || hitStyle == 2 || hitStyle == 4 || hitStyle == 5 || hitStyle == 7 || hitStyle == 8);
+			qboolean custom = (hitStyle == 2 || hitStyle == 5 || hitStyle == 8);
+			if (grow) size *= (float)((fixed ? 1.0f : 2.0f) * f + 1.0f);
+			if (tintHit) {
+				if (custom) UI_CrosshairColorEntry((int)trap_Cvar_VariableValue("cg_crosshairHitColor"), tint);
+				else { tint[0] = 1.0f; tint[1] = 0.65f; tint[2] = 0.0f; }
+				tint[3] = alpha;
+			}
+		} else if (simMode == 2 && (react & 2) && hitPulse && simElapsed < 200) {
+			size *= (float)((float)simElapsed / 200.0f + 1.0f);
+		}
+
+		maxDim = rect.w - 8.0f;
+		if (size > maxDim) size = maxDim;
+		ox = trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "X"));
+		oy = trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "Y"));
+		if (ox < -rect.w * 0.4f) ox = -rect.w * 0.4f;
+		if (ox > rect.w * 0.4f) ox = rect.w * 0.4f;
+		if (oy < -rect.h * 0.4f) oy = -rect.h * 0.4f;
+		if (oy > rect.h * 0.4f) oy = rect.h * 0.4f;
+
+		drawX = rect.x + (rect.w - size) * 0.5f + ox;
+		drawY = rect.y + (rect.h - size) * 0.5f + oy;
+
+		outlineOn = (int)trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "Outline"));
+		thick = trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "OutlineThickness"));
+		if (thick < 0.0f) thick = sharedThick;
+		if (outlineOn && thick > 0.0f) {
+			float outlineAlpha = alpha < 0.99f ? (1.0f - powf(1.0f - alpha, 1.0f / 3.0f)) : alpha;
+			vec4_t outlineColor = { 0.0f, 0.0f, 0.0f, outlineAlpha };
+			float radius = thick > 8.0f ? 8.0f : thick;
+			int rings = (int)ceilf(radius / 0.85f);
+			int ring;
+			if (rings < 1) rings = 1;
+			if (rings > 6) rings = 6;
+			trap_R_SetColor(outlineColor);
+			for (ring = 1; ring <= rings; ++ring) {
+				float r = radius * ((float)ring / (float)rings);
+				int dirs = (r <= 1.5f) ? 8 : 12;
+				float stepAngle = twoPi / (float)dirs;
+				int d;
+				for (d = 0; d < dirs; ++d) {
+					float angle = stepAngle * (float)d;
+					UI_DrawHandlePic(drawX + cosf(angle) * r, drawY + sinf(angle) * r, size, size, shader);
+				}
+			}
+		}
+
+		trap_R_SetColor(tint);
+		UI_DrawHandlePic(drawX, drawY, size, size, shader);
+		trap_R_SetColor(NULL);
+	}
+}
+
+static void UI_DrawCrosshairSwatch(rectDef_t rect, qboolean hitSwatch) {
+	static const vec4_t dark = { 0.14f, 0.16f, 0.20f, 1.0f };
+	static const vec4_t light = { 0.34f, 0.38f, 0.44f, 1.0f };
+	int layer = (int)trap_Cvar_VariableValue("ui_xhLayer");
+	vec4_t tint;
+	float brightness = 1.0f, alpha = 1.0f;
+
+	if (layer < 1 || layer > 3) layer = 1;
+	UI_DrawCrosshairPreviewChecker(rect, dark, light, 6);
+	if (hitSwatch) {
+		UI_CrosshairColorEntry((int)trap_Cvar_VariableValue("cg_crosshairHitColor"), tint);
+	} else {
+		UI_CrosshairColorEntry((int)trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "Color")), tint);
+		brightness = trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "Brightness"));
+		alpha = trap_Cvar_VariableValue(UI_CrosshairLayerVar(layer, "Alpha"));
+		if (alpha < 0.0f) alpha = 0.0f;
+		if (alpha > 1.0f) alpha = 1.0f;
+	}
+	tint[0] *= brightness;
+	tint[1] *= brightness;
+	tint[2] *= brightness;
+	tint[3] = alpha;
+	uiInfo.uiDC.fillRect(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2, tint);
+}
+
 
 static void UI_OwnerDraw(float x, float y, float w, float h, float text_x, float text_y, int ownerDraw, int ownerDrawFlags, int align, float special, float scale, vec4_t color, qhandle_t shader, int textStyle) {
 	rectDef_t rect;
@@ -1904,6 +2078,22 @@ static void UI_OwnerDraw(float x, float y, float w, float h, float text_x, float
 
   if (ownerDraw == AL_CHARACTER_PREVIEW) {
     UI_DrawCharacterPreview(rect);
+    return;
+  }
+  if (ownerDraw == AL_CROSSHAIR_PREVIEW) {
+    UI_DrawCrosshairPreview(rect);
+    return;
+  }
+  if (ownerDraw == AL_CROSSHAIR_SWATCH) {
+    UI_DrawCrosshairSwatch(rect, (int)trap_Cvar_VariableValue("ui_xhLayer") == 4);
+    return;
+  }
+  if (ownerDraw == AL_HUD_EDITOR_CANVAS) {
+    UI_HudEditor_DrawCanvas(rect);
+    return;
+  }
+  if (ownerDraw == AL_HUD_EDITOR_LAYERS) {
+    UI_HudEditor_DrawLayerStrip(rect);
     return;
   }
 
@@ -2974,6 +3164,11 @@ static void UI_RunMenuScript(char **args) {
 
 	if (String_Parse(args, &name)) {
         if (UI_QLScript(name)) return;
+        if (!Q_stricmp(name, "hudEdOpen")) {
+            UI_HudEditor_Open();
+            return;
+        }
+        if (UI_HudEditor_RunScript(name)) return;
 		if (Q_stricmp(name, "StartServer") == 0) {
 			int i, clients, oldclients;
 			float skill;
@@ -4904,6 +5099,7 @@ void _UI_Init( qboolean inGameLoad ) {
 	/* ui_gibs is 2 for an owner of Steam app 343500, otherwise 1. */
 	trap_Cvar_Set("ui_gibs", trap_IsSubscribedApp(343500) ? "2" : "1");
 	trap_Cvar_Set("ui_cvGameType", "-1");
+	UI_HudEditor_Init();
 }
 
 
@@ -4919,6 +5115,9 @@ void _UI_KeyEvent( int key, qboolean down ) {
 		if (menu) {
 			if (dragOrbit && (key == K_ESCAPE || Q_stricmp(menu->window.name, dragOrbit->menu))) {
 				dragOrbit = NULL;
+			}
+			if (UI_HudEditor_KeyEvent(key, down)) {
+				return;
 			}
 			if (key == K_MOUSE1) {
 				if (down) {
@@ -4979,6 +5178,10 @@ void _UI_MouseEvent( int x, int y )
 	}
 	uiInfo.uiDC.cursory = (int)(y * (float)SCREEN_HEIGHT / height);
 
+	if (UI_HudEditor_MouseEvent(uiInfo.uiDC.cursorx, uiInfo.uiDC.cursory)) {
+		return;
+	}
+
 	if (dragOrbit) {
 		menuDef_t *menu = Menu_GetFocused();
 		if (menu && !Q_stricmp(menu->window.name, dragOrbit->menu)) {
@@ -5023,7 +5226,7 @@ static void UI_AttachAfterliveItem(menuDef_t *hooks, const char *hookName, const
 	Item_UpdatePosition(item);
 }
 
-static void UI_LoadAfterliveInGame(void) {
+void UI_LoadAfterliveInGame(void) {
 	char info[MAX_INFO_STRING];
 	menuDef_t *hooks;
 	qboolean enabled = trap_GetConfigString(CS_SERVERINFO, info, sizeof(info))
@@ -5042,6 +5245,9 @@ static void UI_LoadAfterliveInGame(void) {
 	if (hooks) {
 		UI_AttachAfterliveItem(hooks, "afterlive_nav", "ingame", "afterlive_nav");
 		UI_AttachAfterliveItem(hooks, "afterlive_ability", "ingame_controls", "actions");
+		UI_AttachAfterliveItem(hooks, "fnql_settings", "ingame_options", "fnql_settings");
+		UI_AttachAfterliveItem(hooks, "crosshair_maker", "ingame_options", "crosshair_maker");
+		UI_AttachAfterliveItem(hooks, "hud_editor", "ingame_options", "hud_editor");
 	}
 	/* Retail routes both buttons to Awesomium. Keep the match connected when
 	 * navigating the native pages on a build without that backend. */

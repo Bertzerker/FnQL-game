@@ -17,7 +17,7 @@ cg_t cg;
 cgs_t cgs;
 vmCvar_t cg_animSpeed, cg_debugAnim, cg_noPlayerAnims;
 vmCvar_t cg_drawSpriteSelf, cg_drawSprites, cg_teammatePOIs, cg_teammateNames, cg_drawHitFriendTime;
-vmCvar_t cg_drawGun, cg_testLocalCloak;
+vmCvar_t cg_drawGun, cg_testLocalCloak, cg_flagScale;
 static const char *settingsMask = "0";
 static const char *minimumSpeed = "0";
 const char *CG_ConfigString(int index) {

@@ -16,13 +16,22 @@ or (at your option) any later version.
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 cg_t cg;
 cgs_t cgs;
+centity_t cg_entities[MAX_GENTITIES];
 vmCvar_t cg_damagePlum, cg_damagePlumColorStyle;
 static snapshot_t snapshot;
 static int draws, lastX, lastY, resets;
 static qboolean visible = qtrue;
+static qboolean wall;
 static vec4_t lastColor;
 static char lastText[16];
 static float lastSize;
+void CG_Trace(trace_t *hit, const vec3_t start, const vec3_t mins, const vec3_t maxs,
+              const vec3_t end, int skip, int mask) {
+    CHECK(skip == snapshot.ps.clientNum && mask == MASK_SOLID);
+    CHECK(VectorCompare(start, cg.refdef.vieworg));
+    memset(hit, 0, sizeof(*hit));
+    hit->fraction = wall || end[0] > 100.0f ? 0.5f : 1.0f;
+}
 void QDECL Com_Printf(const char *format, ...) { (void)format; }
 void QDECL Com_Error(int code, const char *format, ...) { (void)code; (void)format; abort(); }
 qboolean trap_R_ProjectPoint(const vec3_t point, vec4_t window) {
@@ -103,6 +112,34 @@ int main(void) {
     cg.time -= 1; CG_DrawDamagePlums(); CHECK(Count() == 0); /* demo seek discards stale text */
     Reset(); cg.time = INT_MAX - 500; CG_DamagePlum(&cent);
     cg.time = (int)((unsigned)cg.time + 800u); CG_DrawDamagePlums(); CHECK(draws == 1 && lastColor[3] == .5f);
+    for (i = 0; i < 2; ++i) {
+        Reset(); cent.currentState.eventParm = AFTERLIVE_ABILITY_PLUM;
+        cent.currentState.generic1 = i ? WP_MACHINEGUN : WP_NONE;
+        cent.currentState.time = i ? 8 : 9;
+        cg_damagePlumColorStyle.integer = 3;
+        CG_DamagePlum(&cent); CHECK(Count() == 1 && cg.damagePlums[0].requiresSight);
+        wall = qfalse; CG_DrawDamagePlums(); CHECK(draws == 1 && !strcmp(lastText, i ? "8" : "9"));
+        wall = qtrue; cg.time += 100; CG_DrawDamagePlums(); CHECK(draws == 1);
+        cg_damagePlum.string[0] = 0; CG_DamagePlum(&cent); CHECK(Count() == 1);
+        /* The impact stays visible while the victim rounds a corner. A new
+         * hit resumes feedback on return; the old number never reappears. */
+        Reset(); wall = qfalse;
+        int target = i ? MAX_CLIENTS - 1 : 0;
+        cent.currentState.otherEntityNum2 = target + 1;
+        cg_entities[target].currentState.clientNum = target;
+        cg_entities[target].currentState.eType = ET_PLAYER;
+        cg_entities[target].currentValid = qtrue;
+        cg_entities[target].lerpOrigin[0] = 80;
+        CG_DamagePlum(&cent); CG_DrawDamagePlums(); CHECK(draws == 1);
+        cg_entities[target].lerpOrigin[0] = 110; cg.time += 16;
+        CG_DrawDamagePlums(); CHECK(draws == 1 && Count() == 0);
+        cg_entities[target].lerpOrigin[0] = 80; cg.time += 16;
+        CG_DrawDamagePlums(); CHECK(draws == 1);
+        CG_DamagePlum(&cent); CG_DrawDamagePlums(); CHECK(draws == 2);
+        cg_entities[target].currentValid = qfalse;
+        CG_DrawDamagePlums(); CHECK(draws == 2 && Count() == 0);
+        cent.currentState.otherEntityNum2 = 0;
+    }
     puts("damage plums: recipient, filters, colors, bounded queue, motion/fade and clock wrap OK");
     return 0;
 }

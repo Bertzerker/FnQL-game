@@ -21,6 +21,7 @@ static void CG_ResetEntity( centity_t *cent ) {
 
 	cent->trailTime = cg.snap->serverTime;
 	cent->afterliveFxTime = 0;
+	memset( &cent->droppedWeapon, 0, sizeof( cent->droppedWeapon ) );
 
 	VectorCopy (cent->currentState.origin, cent->lerpOrigin);
 	VectorCopy (cent->currentState.angles, cent->lerpAngles);

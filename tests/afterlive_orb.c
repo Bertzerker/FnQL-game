@@ -20,6 +20,9 @@ static gclient_t client;
 static afterliveClass_t playerClass;
 static qboolean blocked;
 static float ceiling = 256.0f;
+static float wall = 4096.0f;
+static qboolean narrowPassage;
+static vec3_t aim = { 1, 0, 0 };
 static int teleportCount, bursts;
 static gentity_t burstEvent;
 
@@ -55,24 +58,44 @@ void G_SetOrigin( gentity_t *ent, vec3_t origin ) {
 }
 
 void PM_AngleVectors( const vec3_t angles, vec3_t forward, vec3_t right, vec3_t up ) {
-	VectorSet(forward, 1.0f, 0.0f, 0.0f);
+	VectorCopy(aim, forward);
 }
 
 void BG_EvaluateTrajectory( const trajectory_t *tr, int now, vec3_t result ) {
 	VectorMA(tr->trBase, (now - tr->trTime) * 0.001f, tr->trDelta, result);
 }
 
+// Signed distances from the swept hull to one face of the test room.
+static void ClipPlane(trace_t *hit, float from, float to, int axis, int normal) {
+	if (from < 0) {
+		hit->startsolid = qtrue;
+		hit->allsolid |= to < 0;
+	} else if (to < 0) {
+		float fraction = from / (from - to);
+		if (fraction < hit->fraction) {
+			hit->fraction = fraction;
+			VectorClear(hit->plane.normal);
+			hit->plane.normal[axis] = normal;
+		}
+	}
+}
+
 void trap_Trace( trace_t *trace, const vec3_t start, const vec3_t mins, const vec3_t maxs,
                  const vec3_t end, int pass, int mask ) {
+	vec3_t delta;
 	CHECK(mask == MASK_PLAYERSOLID && pass == player.s.number);
 	memset(trace, 0, sizeof(*trace));
 	trace->startsolid = blocked;
 	trace->fraction = blocked ? 0 : 1;
-	VectorCopy(end, trace->endpos);
-	if (!blocked && end[2] > start[2] && end[2] + maxs[2] > ceiling) {
-		trace->endpos[2] = ceiling - maxs[2];
-		trace->fraction = (trace->endpos[2] - start[2]) / (end[2] - start[2]);
+	ClipPlane(trace, ceiling - start[2] - maxs[2], ceiling - end[2] - maxs[2], 2, -1);
+	ClipPlane(trace, start[2] + mins[2], end[2] + mins[2], 2, 1);
+	ClipPlane(trace, wall - start[0] - maxs[0], wall - end[0] - maxs[0], 0, -1);
+	// Parallel jambs starting at x=100, with a 24-unit opening around y=0.
+	if (narrowPassage && (mins[1] < -12 || maxs[1] > 12)) {
+		ClipPlane(trace, 100 - start[0] - maxs[0], 100 - end[0] - maxs[0], 0, -1);
 	}
+	VectorSubtract(end, start, delta);
+	VectorMA(start, trace->fraction, delta, trace->endpos);
 }
 
 void G_TeleportWithEffect( gentity_t *ent, vec3_t origin, vec3_t angles, int marker ) {
@@ -142,5 +165,44 @@ int main(void) {
 	client.afterliveOrb = NULL; // respawn or reconnect clears transient state
 	G_RunAfterliveOrb(&projectile);
 	CHECK(!projectile.inuse && teleportCount == 1);
+
+	// The core fits through the opening, but Ranger cannot teleport into it.
+	VectorSet(client.ps.origin, 0, 0, 24);
+	ceiling = 256;
+	wall = 200;
+	narrowPassage = qtrue;
+	level.time = client.afterliveAbilityReadyTime;
+	G_AfterliveAbilityCommand(&player, qfalse);
+	level.time += 150;
+	G_RunAfterliveOrb(&projectile);
+	CHECK(projectile.s.pos.trType == TR_LINEAR && projectile.r.currentOrigin[0] == 135);
+	G_AfterliveAbilityCommand(&player, qfalse);
+	CHECK(projectile.inuse && teleportCount == 1);
+	level.time += 150;
+	G_RunAfterliveOrb(&projectile);
+	CHECK(projectile.s.pos.trType == TR_STATIONARY && projectile.r.currentOrigin[0] == wall - 8.25f);
+	G_AfterliveAbilityCommand(&player, qfalse);
+	CHECK(projectile.inuse && teleportCount == 1);
+	narrowPassage = qfalse;
+	G_AfterliveAbilityCommand(&player, qfalse);
+	CHECK(!projectile.inuse && teleportCount == 2 && client.ps.origin[0] == wall - 15.25f);
+
+	// Floor and ceiling need different amounts of room for the player's feet and head.
+	level.time = client.afterliveAbilityReadyTime;
+	VectorSet(aim, 0, 0, -1);
+	G_AfterliveAbilityCommand(&player, qfalse);
+	level.time += 100;
+	G_RunAfterliveOrb(&projectile);
+	CHECK(projectile.r.currentOrigin[2] == 8.25f);
+	G_AfterliveAbilityCommand(&player, qfalse);
+	CHECK(teleportCount == 3 && client.ps.origin[2] == 24.25f);
+	level.time = client.afterliveAbilityReadyTime;
+	VectorSet(aim, 0, 0, 1);
+	G_AfterliveAbilityCommand(&player, qfalse);
+	level.time += 500;
+	G_RunAfterliveOrb(&projectile);
+	CHECK(projectile.r.currentOrigin[2] == ceiling - 8.25f);
+	G_AfterliveAbilityCommand(&player, qfalse);
+	CHECK(teleportCount == 4 && client.ps.origin[2] == ceiling - 32.25f);
 	return 0;
 }

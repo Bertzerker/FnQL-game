@@ -73,6 +73,17 @@ void P_DamageFeedback( gentity_t *player ) {
 
 
 
+static int G_DamagingLiquidContents( const gentity_t *ent ) {
+	int contents = ent->watertype & ( CONTENTS_LAVA | CONTENTS_SLIME );
+	if ( contents & CONTENTS_SLIME ) {
+		const afterliveClass_t *cls = G_AfterliveClass( ent );
+		if ( cls && cls->passive == AL_PASSIVE_ACID_IMMUNE ) {
+			contents &= ~CONTENTS_SLIME;
+		}
+	}
+	return contents;
+}
+
 /*
 =============
 P_WorldEffects
@@ -83,6 +94,7 @@ Check for lava / slime contents and drowning
 void P_WorldEffects( gentity_t *ent ) {
 	qboolean	envirosuit;
 	int			waterlevel;
+	int			damagingContents;
 
 	if ( ent->client->noclip ) {
 		ent->client->airOutTime = level.time + 12000;	// don't need air
@@ -127,20 +139,20 @@ void P_WorldEffects( gentity_t *ent ) {
 	//
 	// check for sizzle damage (move to pmove?)
 	//
-	if (waterlevel && 
-		(ent->watertype&(CONTENTS_LAVA|CONTENTS_SLIME)) ) {
+	damagingContents = G_DamagingLiquidContents( ent );
+	if (waterlevel && damagingContents) {
 		if (ent->health > 0
 			&& ent->pain_debounce_time <= level.time	) {
 
 			if ( envirosuit ) {
 				G_AddEvent( ent, EV_POWERUP_BATTLESUIT, 0 );
 			} else {
-				if (ent->watertype & CONTENTS_LAVA) {
+				if (damagingContents & CONTENTS_LAVA) {
 					G_Damage (ent, NULL, NULL, NULL, NULL, 
 						30*waterlevel, 0, MOD_LAVA);
 				}
 
-				if (ent->watertype & CONTENTS_SLIME) {
+				if (damagingContents & CONTENTS_SLIME) {
 					G_Damage (ent, NULL, NULL, NULL, NULL, 
 						10*waterlevel, 0, MOD_SLIME);
 				}
@@ -164,7 +176,7 @@ void G_SetClientSound( gentity_t *ent ) {
 	}
 	else
 #endif
-	if (ent->waterlevel && (ent->watertype&(CONTENTS_LAVA|CONTENTS_SLIME)) ) {
+	if (ent->waterlevel && G_DamagingLiquidContents( ent )) {
 		ent->client->ps.loopSound = level.snd_fry;
 	} else {
 		ent->client->ps.loopSound = abilityLoop;
@@ -1385,13 +1397,18 @@ void ClientEndFrame( gentity_t *ent ) {
 	if ( ent->client->afterliveTrailUntil ) {
 		G_UpdateAfterliveTrail( ent );
 	}
-	if ( ent->client->afterliveAcidRemaining ) {
+	// Clear both effects before processing any tick due on the dive frame.
+	if ( ent->waterlevel == 3 && ( ent->watertype & MASK_WATER ) == CONTENTS_WATER
+		&& ( ent->client->afterlivePoisonUntil || ent->client->afterliveBurnUntil ) ) {
+		G_AfterliveCleanse( ent );
+	}
+	if ( ent->client->afterliveAcidRemaining || ent->client->afterlivePoisonUntil ) {
 		G_UpdateAfterliveAcid( ent );
 	}
 	if ( ent->client->afterliveHook || ent->client->afterliveHookThrowAt ) {
 		G_UpdateAfterliveHook( ent );
 	}
-	if ( ent->client->afterliveFlameLaunchAt || ent->client->afterliveBurnUntil ) {
+	if ( ent->client->afterliveFlameLaunchAt || ent->client->afterliveFlameMergeAt || ent->client->afterliveBurnUntil ) {
 		G_UpdateAfterliveFlame( ent );
 	}
 

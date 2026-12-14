@@ -266,6 +266,7 @@ cgame = shared_library(module_prefix + 'cgame' + module_arch,
     'code/cgame/cg_newdraw.c',
     'code/ui/ui_shared.c',
     'code/cgame/cg_players.c',
+    'code/cgame/cg_champions.c',
     'code/cgame/cg_ragdoll.c',
     'code/cgame/cg_afterlive_props.c',
     'code/cgame/cg_playerpresentation.c',
@@ -378,6 +379,12 @@ cgame_localsounds_test = executable('cgame_localsounds',
   c_args: c_args + ['-DCGAME', '-DMISSIONPACK'], dependencies: [math_dep])
 test('cgame-localsounds', cgame_localsounds_test, suite: ['unit', 'cgame'])
 
+cgame_champions_test = executable('cgame_champions',
+  files('tests/cgame_champions.c', 'code/cgame/cg_champions.c',
+    'code/game/q_shared.c', 'code/game/q_math.c', 'code/game/bg_lib.c'),
+  c_args: c_args + ['-DCGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('cgame-champions', cgame_champions_test, suite: ['unit', 'cgame'])
+
 cgame_flagstatus_test = executable('cgame_flagstatus',
   files('tests/cgame_flagstatus.c', 'code/cgame/cg_flagstatus.c',
     'code/game/q_shared.c', 'code/game/q_math.c', 'code/game/bg_lib.c'),
@@ -436,6 +443,12 @@ cgame_itempresentation_test = executable('cgame_itempresentation',
   files('tests/cgame_itempresentation.c', 'code/cgame/cg_itempresentation.c'),
   c_args: c_args + ['-DCGAME', '-DMISSIONPACK'], dependencies: [math_dep])
 test('cgame-itempresentation', cgame_itempresentation_test, suite: ['unit', 'cgame'])
+
+cgame_dropped_weapon_test = executable('cgame_dropped_weapon',
+  files('tests/cgame_dropped_weapon.c', 'code/cgame/cg_afterlive_props.c',
+    'code/game/q_shared.c', 'code/game/q_math.c', 'code/game/bg_lib.c'),
+  c_args: c_args + ['-DCGAME', '-DMISSIONPACK'], dependencies: [math_dep])
+test('cgame-dropped-weapon', cgame_dropped_weapon_test, suite: ['unit', 'cgame'])
 
 cgame_duelhud_test = executable('cgame_duelhud',
   files('tests/cgame_duelhud.c', 'code/cgame/cg_duelhud.c',
@@ -533,6 +546,7 @@ test('cgame-scores', cgame_scores_test, suite: ['unit', 'cgame'])
 
 # One native UI; the legacy Quake III menu module is not built.
 ui_sources = files('code/ui/ui_main.c', 'code/ui/ui_atoms.c',
+  'code/ui/ui_hud_editor.c',
   'code/ui/ui_gameinfo.c', 'code/ui/ui_players.c', 'code/ui/ui_shared.c',
   'code/ui/ui_native.c', 'code/ui/ui_ql.c', 'code/game/bg_misc.c',
   'code/game/bg_lib.c', 'code/game/q_shared.c', 'code/game/q_math.c')
@@ -548,6 +562,12 @@ ui = shared_library(module_prefix + 'ui' + module_arch, ui_sources,
 ui_native_test = executable('ui_native', files('tests/ui_native.c') + ui_sources,
   c_args: ui_args, dependencies: [math_dep])
 test('ui-native', ui_native_test, suite: ['unit', 'ui'])
+
+ui_hud_editor_test = executable('ui_hud_editor',
+  files('tests/ui_hud_editor.c', 'code/ui/ui_hud_editor.c',
+    'code/game/q_shared.c', 'code/game/q_math.c', 'code/game/bg_lib.c'),
+  c_args: ui_args + ['-DHUD_EDITOR_UNIT_TEST'], dependencies: [math_dep])
+test('ui-hud-editor', ui_hud_editor_test, suite: ['unit', 'ui'])
 
 # Test-only input proxy for the UI interaction gate; never installed.
 if host_machine.system() == 'windows'

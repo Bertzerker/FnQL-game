@@ -138,6 +138,10 @@ int main(void) {
     CHECK(!strcmp(cg.infoScreenText, "Red Armor"));
 
     /* Gametype names and the 16:9 crop. */
+    cgs.warpath = qtrue;
+    CHECK(!strcmp(CG_LoadingGametypeName(GT_DOMINATION), "Warpath"));
+    cgs.warpath = qfalse;
+    CHECK(!strcmp(CG_LoadingGametypeName(GT_DOMINATION), "Domination"));
     CHECK(!strcmp(CG_LoadingGametypeName(0), "Free For All") && !strcmp(CG_LoadingGametypeName(1), "Duel"));
     CHECK(!strcmp(CG_LoadingGametypeName(12), "Red Rover") && !strcmp(CG_LoadingGametypeName(13), "Unknown Gametype"));
     CHECK(!strcmp(CG_LoadingGametypeName(-1), "Unknown Gametype"));

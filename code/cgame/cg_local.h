@@ -148,7 +148,7 @@ typedef struct {
 	int		time, elapsed, anim, bank, previousBank, previousFrame, turnStart, support;
 	qboolean cardinal;
 	int cardinalExitTime;
-	float	phase, yaw;
+	float	phase, yaw, sampleTravel;
 	vec3_t	origin, contact, offset;
 } contactGait_t;
 
@@ -167,6 +167,7 @@ typedef struct {
 	lerpFrame_t		legs, torso, flag;
 	contactGait_t	contactGait;
 	poseTransition_t gaitTransition, gripTransition;
+	int rangerJumpAnim, rangerJumpBank;
 	vec3_t gaitPoseOffset, gaitBlendOffset;
 	float gaitPoseYaw, gaitBlendYaw;
 	int				painTime;
@@ -193,7 +194,21 @@ typedef struct {
 	// Last displayed upper-body pose for held specials and their return.
 	qhandle_t supportModel;
 	int supportMode, supportBank, supportTime, supportFrame, supportFrom, supportStart, supportUntil;
+	int gripHeldWeapon, gripHeldStart, gripHeldSeen;
+	int qcPoseWeapon, qcPoseTorsoAnim, qcPoseStarted, qcEquipStarted, qcTriggerStarted;
+	qboolean qcTriggerHeld;
+	int qcTriggerReleased;
+	int qcHookPoseTime, qcHookHoldKey[2];
+	int qcHookStarted, qcHookReleased;
+	qboolean qcHookPlaying;
+	float qcHookBlend;
+	poseTransition_t qcDualTransition[2];
+	poseTransition_t qcBerserkTransition[2];
+	poseTransition_t qcSlideTransition[2];
+	poseTransition_t qcClutchTransition[3];
+	int qcSlideStarted;
 	int pilotKneelFrame, pilotKneelTime;
+	int pilotStarted, pilotReleased;
 } playerEntity_t;
 
 //=================================================
@@ -201,6 +216,13 @@ typedef struct {
 
 
 // centity_t have a direct corespondence with gentity_t in the game, but
+typedef struct {
+	qhandle_t model;
+	vec3_t modelCenter, halfSize;
+	vec3_t center, axis[3], anchor;
+	qboolean valid, settled;
+} droppedWeaponPose_t;
+
 // only the entityState_t is directly communicated to the cgame
 typedef struct centity_s {
 	entityState_t	currentState;	// from cg.frame
@@ -209,11 +231,13 @@ typedef struct centity_s {
 	qboolean		currentValid;	// true if cg.frame holds this entity
 
 	int				muzzleFlashTime;	// move to playerEntity?
+	int qcDoubleBarrelShot;
 	int				previousEvent;
 	int				teleportFlag;
 
 	int				trailTime;		// so missile trails can handle dropped initial packets
 	int				afterliveFxTime;
+	droppedWeaponPose_t droppedWeapon;
 	int qcDebugLoop;
 	qboolean qcDeathVoicePlayed;
 	int				dustTrailTime;
@@ -467,6 +491,33 @@ typedef struct {
 	qboolean pilotPoseModel;
 	qboolean pilotKneelModel;
 	qboolean hasGripKickPoses;
+	int qcGripTicks[11];  // source duration in 30 Hz ticks per lowpoly weapon bank
+	float qcGripScale[11];  // held weapon size relative to this rig
+	qhandle_t qcPoseModel[2]; // full body and camera-space arms
+	qboolean sharedAirTracks;
+	qboolean connectedBody;
+	struct { int first, count; } qcPoseClips[2][11][4];
+	int qcHookFirst[2];
+	int qcDualFirst[2];
+	struct { int first, count; } qcDualClips[2][11][6];
+	qboolean qcDualAnimated;
+	int qcFlameFirst[2];
+	qboolean qcFlameAnimated;
+	int qcBerserkFirst[2];
+	int qcAcidFirst[2];
+	int qcTotemFirst[2];
+	int qcSentryFirst[2];
+	int qcSwarmFirst[2];
+	int qcInjectFirst[2];
+	int qcTrailFirst[3];
+	int qcClutchFirst[3];
+	int qcRushFirst[3]; // body, camera, legs
+	int qcPilotFirst[3];
+	int qcOrbFirst[2];
+	int qcSightFirst[2];
+	qboolean qcHookAnimated;
+	qhandle_t qcAcidHead;
+	qhandle_t qcGhostArms;
 	qboolean hasHookGripPose;
 	qboolean sentryPoseModel;
 	qboolean totemPoseModel;
@@ -508,6 +559,7 @@ typedef struct weaponInfo_s {
 	qhandle_t		handsModel;			// the hands don't actually draw, they just position the weapon
 	qhandle_t		weaponModel;
 	qboolean        qcGripModel;
+	qboolean        qcDefaultWeapon;
 	qhandle_t		barrelModel;
 	qhandle_t		flashModel;
 	qhandle_t		qcFlashFrames[8];
@@ -545,6 +597,7 @@ typedef struct weaponInfo_s {
 	qboolean		loopFireSound;
 
 	weaponAnimClip_t	animKick;
+	weaponAnimClip_t	animReady;
 	weaponAnimClip_t	animIdle;
 	weaponAnimClip_t	animFire;
 	weaponAnimClip_t	animSpin;		// optional: parts turning fast without the firing look (run-out)
@@ -604,6 +657,8 @@ typedef struct {
 #define CG_MAX_DAMAGE_PLUMS 32
 typedef struct {
 	qboolean active;
+	qboolean requiresSight;
+	int targetNum;
 	int startedAt;
 	vec3_t origin;
 	vec4_t color;
@@ -704,6 +759,7 @@ int CG_ObituaryRows(void);
 qhandle_t CG_LightningBoltShader(void);
 
 void CG_RegisterQLEventSounds(void);
+void CG_RegisterQLAwardShaders(void);
 qboolean CG_QL_EntityEvent(centity_t *cent);
 void CG_PushReward(sfxHandle_t sound, qhandle_t shader, int count);
 void CG_FollowPowerup(int client, qboolean flag);
@@ -747,10 +803,12 @@ typedef struct {
 	int totemPoseUntil[MAX_CLIENTS];
 	int acidPoseUntil[MAX_CLIENTS];
 	int rushPoseUntil[MAX_CLIENTS];
+	int rushStrikeAt[MAX_CLIENTS];
 	int sightPoseUntil[MAX_CLIENTS];
 	int injectionPoseUntil[MAX_CLIENTS];
 	int orbPoseUntil[MAX_CLIENTS], orbPoseFrame[MAX_CLIENTS];
 	int barrierUntil[MAX_CLIENTS], drillUntil[MAX_CLIENTS];
+	struct { int until, direction; } clutchDodge[MAX_CLIENTS];
 	struct { int until; vec3_t start, end; } drillBeam[MAX_CLIENTS];
 	qboolean afterliveLeftShot[MAX_CLIENTS];
 	struct {
@@ -763,7 +821,11 @@ typedef struct {
 	vec3_t afterliveSightContacts[AFTERLIVE_SIGHT_MAX_CONTACTS];
 	refEntity_t viewTorso;
 	int viewTorsoFrame;
+	int viewRosterLegsFrame;
+	qboolean viewRosterAbility;
 	qboolean viewGripTransition;
+	refEntity_t viewQCArms;
+	qboolean viewQCHook;
 	qhandle_t viewArmSource, viewArmModel;
 	cgRaceState_t race;
 	qboolean raceRespawnUsed;
@@ -789,6 +851,7 @@ typedef struct {
 	int			deferredPlayerLoading;
 	qboolean	loading;			// don't defer players at initial startup
 	qboolean	intermissionStarted;	// don't play voice rewards, because game will end shortly
+	qboolean	endVoteCatcher;
 
 	// there are only one or two snapshot_t that are relevent at a time
 	int			latestSnapshotNum;	// the number of snapshots the client system has received
@@ -818,6 +881,7 @@ typedef struct {
 	qboolean	mapRestart;			// set on a map restart to set back the weapon
 
 	int afterlivePeekerNum;
+	qboolean peekerBodyView;
 	qboolean	renderingThirdPerson;		// during deaths, chasecams, etc
 
 	// prediction state
@@ -854,6 +918,7 @@ typedef struct {
 	// view rendering
 	refdef_t	refdef;
 	vec3_t		refdefViewAngles;		// will be converted to refdef.viewaxis
+	vec3_t		egoBodyOrigin;
 
 	// zoom key
 	qboolean	zoomed;
@@ -1142,7 +1207,19 @@ typedef struct {
 	qhandle_t peekerOptic;
 	qhandle_t clutchBarrierShader;
 	qhandle_t athenaHook, athenaActiveLegs, athenaHookUpper;
+	qhandle_t deathKnightFlameSword[2];
+	qhandle_t deathKnightFlameSwordSkin;
+	orientation_t deathKnightFlameSwordMount;
 	qhandle_t eisenReleaseUpper, rangerReleaseUpper, anarkiReleaseUpper, athenaReleaseUpper, bjReleaseUpper, clutchReleaseUpper, deathKnightReleaseUpper, galenaReleaseUpper, keelReleaseUpper, nyxReleaseUpper, scalebearerReleaseUpper, slashReleaseUpper, sorlagReleaseUpper, stroggReleaseUpper, visorReleaseUpper;
+	qhandle_t rangerSwapHelmet;
+	qboolean rangerSwapHelmetTried;
+	qhandle_t rangerProLeagueTorso;
+	qboolean rangerProLeagueTorsoTried;
+	qhandle_t rangerProLeagueLegs;
+	qboolean rangerProLeagueLegsTried;
+	qhandle_t rangerMotionLegs;
+	qboolean rangerMotionLegsTried;
+	qboolean rangerAirDetailAvailable;
 	qhandle_t	afterliveGlowShader, afterliveLineShader, afterliveWaveShader, afterliveSightShader;
 	qhandle_t	afterliveTotemModel, afterliveGrenadeModel;
 	qhandle_t	afterliveSightMask, afterliveSightHull[4];	// Recon outlines (afterlive-visor-sight.pk3)
@@ -1395,6 +1472,7 @@ typedef struct {
 	sfxHandle_t	regenSound;
 	sfxHandle_t	protectSound;
 	sfxHandle_t	n_healthSound;
+	sfxHandle_t		triboltStickSound, triboltExplosionSound;
 	sfxHandle_t	hgrenb1aSound;
 	sfxHandle_t	hgrenb2aSound;
 	sfxHandle_t	wstbimplSound;
@@ -1722,6 +1800,7 @@ qboolean CG_DrawAfterliveTotem( centity_t *cent );
 qboolean CG_AfterliveTotemBurst( const entityState_t *es, const vec3_t origin );
 qboolean CG_BerserkVisible(int slot);
 void CG_BerserkFrames(int slot,refEntity_t *torso);
+void CG_IndexBerserkFrames(const centity_t *cent, int view, int first, refEntity_t *part);
 qboolean CG_AfterliveBerserkCommand( const char *cmd );
 void CG_ResetAfterliveBerserk( void );
 void CG_AddAfterliveBerserk( void );
@@ -1801,6 +1880,20 @@ float CG_ItemBobOffset( int itemFx, int time );
 int CG_ItemRotation( int itemFx, const gitem_t *item );
 float CG_ItemSpawnScale( int itemFx, int sinceSpawn );
 float CG_SimpleItemLift( const gitem_t *item, int bobMode, int heightOffset, int time, qboolean *bobs );
+static ID_INLINE float CG_ClampWorldIconScale( float scale ) {
+	if ( !( scale > 0.0f ) ) {
+		return 1.0f;
+	}
+	if ( scale < 0.25f ) {
+		return 0.25f;
+	}
+	if ( scale > 4.0f ) {
+		return 4.0f;
+	}
+	return scale;
+}
+float CG_SimpleItemEffectiveRadius( float baseRadius, float scale );
+qboolean CG_SimpleItemShouldDrawSprite( const gitem_t *item, int simpleItems, int simpleFlags );
 const char *CG_ItemFlagStyleModel( const gitem_t *item, int flagStyle );
 void CG_DrawSpectatorHud(void);
 void CG_DrawFollowPlayerName(int ownerDraw, float x, float y, int align, float scale, vec4_t color, int style);
@@ -1875,12 +1968,18 @@ void CG_ClearLerpFrame(clientInfo_t *ci, lerpFrame_t *lf, int animation);
 void CG_PlayerAnimation(centity_t *cent, int *legsOld, int *legs, float *legsBackLerp,
                         int *torsoOld, int *torso, float *torsoBackLerp);
 void CG_NewClientInfo( int clientNum );
+team_t CG_ViewerTeam( void );
+typedef struct {
+	const char *champion, *stock, *model, *marker;
+	qhandle_t *releaseUpper;
+} cgChampionRig_t;
+const cgChampionRig_t *CG_FindChampionRig( const char *name );
 typedef enum {
 	QCS_STEP, QCS_STEP_MP, QCS_LAND, QCS_LAND_MP, QCS_JUMP, QCS_JUMP_MP,
 	QCS_AIRJUMP, QCS_DEATH, QCS_PAIN25, QCS_PAIN50, QCS_PAIN75, QCS_PAIN100,
 	QCS_VOICE, QCS_COUNT
 } qcActionSound_t;
-void CG_ResetQCActionSounds( void );
+void CG_RegisterQCActionSounds( void );
 sfxHandle_t CG_QCActionSound( int slot, qcActionSound_t cue );
 sfxHandle_t	CG_CustomSound( int clientNum, const char *soundName );
 
@@ -1888,6 +1987,7 @@ sfxHandle_t	CG_CustomSound( int clientNum, const char *soundName );
 // cg_predict.c
 //
 void CG_BuildSolidList( void );
+void CG_SetInlineTraceBounds( int model, const vec3_t mins, const vec3_t maxs );
 int	CG_PointContents( const vec3_t point, int passEntityNum );
 void CG_Trace( trace_t *result, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, 
 					 int skipNumber, int mask );
@@ -1932,6 +2032,7 @@ void CG_SelectSpawnWeapon(void);
 void CG_UpdateWeaponSelection(void);
 
 void CG_RegisterWeapon( int weaponNum );
+enum { QC_DUAL_FIRST_LEGACY_KEY = 134, QC_DUAL_KEYS = 23 };
 int CG_QCGripBank( int weapon );
 void CG_RegisterWeaponVariants( void );
 void CG_UpdateWeaponVariants( void );
@@ -1939,6 +2040,7 @@ void CG_RegisterItemVisuals( int itemNum );
 
 void CG_FireWeapon( centity_t *cent );
 void CG_MissileHitWall( weapon_t weapon, int clientNum, vec3_t origin, vec3_t dir, impactSound_t soundType );
+void CG_TriboltExplosion( vec3_t origin, vec3_t dir );
 void CG_MissileHitPlayer( int weapon, vec3_t origin, vec3_t dir, int entityNum );
 void CG_ShotgunFire( entityState_t *es );
 void CG_Bullet( vec3_t origin, int sourceEntityNum, vec3_t normal, qboolean flesh, int fleshEntityNum );

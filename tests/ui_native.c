@@ -96,7 +96,13 @@ static int QDECL Token(int handle, pc_token_t *out) {
     return 1;
 }
 static int QDECL Source(int handle, char *file, int *line) { (void)handle; strcpy(file, "test"); *line = 1; return 1; }
-static qhandle_t QDECL Shader(const char *name) { Q_strncpyz(shaderName, name, sizeof(shaderName)); return 1; }
+static int iconRegistrations;
+static qhandle_t QDECL Shader(const char *name) {
+    Q_strncpyz(shaderName, name, sizeof(shaderName));
+    if (!strcmp(name, "icons/modified.tga")) { ++iconRegistrations; return 201; }
+    if (!strcmp(name, "icons/iconw_rocket")) { ++iconRegistrations; return 202; }
+    return 1;
+}
 static e_status QDECL StopCinematic(int handle) { assert(handle >= 0); ++stoppedCinematics; return FMV_IDLE; }
 static float lastColor[4];
 static qboolean overstrike;
@@ -237,6 +243,12 @@ static void CheckLegacyPainting(void) {
     customSettings = "1179648"; /* Instagib suppresses Drop Health. */
     textCount = 0; UI_QLOwnerDraw(UI_SERVER_SETTINGS, &rect, .18f, colorWhite, 0, 0);
     assert(textCount == 4 && !strcmp(paintedText[3], "InstaGib"));
+    iconRegistrations = 0; UI_QLRegisterIcons();
+    assert(iconRegistrations == 2);
+    customSettings = "1";
+    pictureCount = textCount = 0;
+    UI_QLOwnerDraw(UI_SERVER_SETTINGS, &rect, .18f, colorWhite, 0, 0);
+    assert(pictureCount == 2 && pictures[1].shader == 201 && iconRegistrations == 2);
     pictureCount = 0; startingWeapons = "3";
     UI_QLOwnerDraw(UI_STARTING_WEAPONS, &rect, .18f, colorWhite, 0, 0);
     assert(pictureCount == 2 && pictures[0].w == 20 && pictures[1].x - pictures[0].x == 30);
@@ -244,7 +256,7 @@ static void CheckLegacyPainting(void) {
     pictureCount = textCount = 0;
     UI_QLOwnerDraw(UI_STARTING_WEAPONS, &rect, .18f, colorWhite, 0, 0);
     assert(pictureCount == 3 && textCount == 1 && !strcmp(paintedText[0], "+"));
-    assert(!strcmp(shaderName, "icons/iconw_rocket"));
+    assert(pictures[2].shader == 202 && iconRegistrations == 2);
     Set("cg_loadout", "0");
     serverInfo = customSettings = startingWeapons = "";
 }

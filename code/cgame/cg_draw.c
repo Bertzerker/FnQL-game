@@ -1601,8 +1601,7 @@ static void CG_ScanForCrosshairEntity( void ) {
 
 	VectorCopy( cg.refdef.vieworg, start );
 	VectorMA( start, 131072, cg.refdef.viewaxis[0], end );
-
-	CG_Trace( &trace, start, vec3_origin, vec3_origin, end, 
+	CG_Trace( &trace, start, vec3_origin, vec3_origin, end,
 		cg.snap->ps.clientNum, CONTENTS_SOLID|CONTENTS_BODY );
 	if ( trace.entityNum >= MAX_CLIENTS ) {
 		return;
@@ -1852,6 +1851,19 @@ CG_Draw2D
 */
 static void CG_Draw2D( stereoFrame_t stereoFrame )
 {
+#ifdef MISSIONPACK
+	qboolean voteInput = cg.snap->ps.pm_type == PM_INTERMISSION && !cg.demoPlayback &&
+		cg_draw2D.integer && !cg_paused.integer && !cg.levelShot &&
+		ui_voteactive.integer && !ui_endMapVotingDisabled.integer;
+	if (voteInput) {
+		int catcher = trap_Key_GetCatcher();
+		if (!(catcher & KEYCATCH_CGAME))
+			trap_Key_SetCatcher(catcher | KEYCATCH_CGAME);
+	} else if (cg.endVoteCatcher && !cgs.score_catched) {
+		trap_Key_SetCatcher(trap_Key_GetCatcher() & ~KEYCATCH_CGAME);
+	}
+	cg.endVoteCatcher = voteInput;
+#endif
 	// retail 0x10010de3: the message and notice flags lapse after their time
 	if ( cg.time > cg.messageTime ) {
 		cg.messageTime = 0;
@@ -2132,7 +2144,9 @@ void CG_TrackClientTeamChange( void )
 	tp = cg.snap->ps.persistant[ PERS_TEAM ];
 	ti = cgs.clientinfo[ cg.snap->ps.clientNum ].team;
 
-	if ( !(cg.snap->ps.pm_flags & PMF_FOLLOW) && tp != TEAM_SPECTATOR ) {
+	if ( cgs.qcActive ) {
+		ti = CG_ViewerTeam();
+	} else if ( !(cg.snap->ps.pm_flags & PMF_FOLLOW) && tp != TEAM_SPECTATOR ) {
 		ti = tp; // use team from persistant info
 	}
 

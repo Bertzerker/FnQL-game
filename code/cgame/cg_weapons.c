@@ -786,6 +786,7 @@ static void CG_LoadWeaponIQMAnims( weaponInfo_t *wi, const char *path ) {
 	wi->hasWeaponAnims = qfalse;
 	memset( &wi->animKick, 0, sizeof( wi->animKick ) );
 	memset( &wi->animIdle, 0, sizeof( wi->animIdle ) );
+	memset( &wi->animReady, 0, sizeof( wi->animReady ) );
 	memset( &wi->animFire, 0, sizeof( wi->animFire ) );
 	memset( &wi->animSpin, 0, sizeof( wi->animSpin ) );
 
@@ -842,6 +843,10 @@ static void CG_LoadWeaponIQMAnims( weaponInfo_t *wi, const char *path ) {
 			wi->animIdle.numFrames = (int)count;
 			wi->animIdle.fps = fps;
 			wi->animIdle.flags = (int)flags;
+		} else if ( !Q_stricmp( name, "ready" ) ) {
+			wi->animReady.firstFrame = first;
+			wi->animReady.numFrames = count;
+			wi->animReady.fps = fps;
 		} else if ( !Q_stricmp( name, "fire" ) ) {
 			wi->animFire.firstFrame = (int)first;
 			wi->animFire.numFrames = (int)count;
@@ -874,16 +879,51 @@ static void CG_LoadWeaponIQMAnims( weaponInfo_t *wi, const char *path ) {
 void CG_ApplyGripKick( refEntity_t *torso, centity_t *cent ) {
     int weapon = cent->currentState.weapon;
     int pose = torso->frame % 256;
-    if ( weapon <= WP_NONE || weapon >= WP_NUM_WEAPONS || (cent->currentState.eFlags & EF_DEAD) ||
-         (pose != 155 && (pose < 134 || pose > 139)) ) return;
+    if (weapon <= WP_NONE || weapon >= WP_NUM_WEAPONS || (cent->currentState.eFlags & EF_DEAD)) return;
     CG_RegisterWeapon( weapon );
     const weaponInfo_t *wi = &cg_weapons[weapon];
     int elapsed = cg.time - cent->muzzleFlashTime;
-    if ( !wi->qcGripModel || wi->animKick.numFrames < 2 || wi->animKick.numFrames > 38 ||
-         cent->muzzleFlashTime <= 0 || elapsed < 0 ) return;
-    float phase = elapsed * .001f * wi->animKick.fps;
-    if ( phase >= wi->animKick.numFrames - 1 ) return;
-    int first = (torso->frame / 256) * 256 + 218;
+    int bank = CG_QCGripBank(weapon);
+    const clientInfo_t *ci = &cgs.clientinfo[cent->currentState.clientNum];
+    int ticks = wi->qcDefaultWeapon && bank >= 0 && bank < ARRAY_LEN(ci->qcGripTicks) ? ci->qcGripTicks[bank] : 0;
+    int samples = ticks ? (ticks < 38 ? ticks : 38) : wi->animKick.numFrames;
+    float fps = ticks ? 30.0f*(samples-1)/(ticks-1) : wi->animKick.fps;
+    qboolean continuous = ticks && (weapon == WP_GAUNTLET || weapon == WP_LIGHTNING);
+    playerEntity_t *pe = &cent->pe;
+    if (!continuous || (pose != 155 && pose != 156 && (pose < 134 || pose > 145)))
+        pe->gripHeldWeapon = 0;
+    if (!wi->qcGripModel || samples < 2 || samples > 38 ||
+        (pose != 155 && (pose < 134 || pose > 139) && !(continuous && (pose == 156 || (pose >= 140 && pose <= 145))))) return;
+    int first = (torso->frame / 256)*256 + 218;
+    float phase;
+    if (continuous) {
+        int since = cg.time - pe->gripHeldSeen;
+        if (cent->currentState.eFlags & EF_FIRING) {
+            if (pe->gripHeldWeapon != weapon || since < 0 || since > 120) pe->gripHeldStart = cg.time;
+            pe->gripHeldWeapon = weapon;
+            pe->gripHeldSeen = cg.time;
+        } else if (pe->gripHeldWeapon != weapon || since < 0 || since >= 100) {
+            pe->gripHeldWeapon = 0;
+            return;
+        }
+        elapsed = pe->gripHeldSeen - pe->gripHeldStart;
+        phase = fmodf(elapsed*.001f*fps, (float)(samples-1));
+        if (!(cent->currentState.eFlags & EF_FIRING)) {
+            torso->oldframe = first + (int)(phase+.5f);
+            torso->backlerp = 1.0f - since*.01f;
+            return;
+        }
+        if (elapsed < 80) {
+            torso->oldframe = torso->frame;
+            torso->frame = first + (int)(phase+.5f);
+            torso->backlerp = 1.0f - elapsed/80.0f;
+            return;
+        }
+    } else {
+        if (cent->muzzleFlashTime <= 0 || elapsed < 0) return;
+        phase = elapsed*.001f*fps;
+        if (phase >= samples-1) return;
+    }
     int step = (int)phase;
     torso->oldframe = first + step;
     torso->frame = torso->oldframe + 1;
@@ -926,6 +966,7 @@ static qboolean CG_LoadVariantModels( weaponInfo_t *wi, const char *slug, const 
 	flash = trap_R_RegisterModel( va("models/weapons/qc/%s/w_flash.md3", slug) );
 	if ( !hand || !flash ) return qfalse;
 	wi->weaponModel = body;
+	wi->qcDefaultWeapon = !strcmp(slug, slot->initial);
 	wi->handsModel = hand;
 	wi->flashModel = flash;
 	wi->barrelModel = 0; // QC models include the barrel in the body.
@@ -940,6 +981,7 @@ static void CG_RefreshWeaponModels( weaponInfo_t *wi, int weaponNum ) {
 	int i;
 	const weaponVariantSlot_t *slot = CG_VariantSlot( weaponNum );
 	qboolean loaded = qfalse, own;
+	wi->qcDefaultWeapon = qfalse;
 	if ( slot ) {
 		const char *choice = CG_VariantChoice( slot, &own );
 		loaded = CG_LoadVariantModels( wi, choice, slot, variant );
@@ -1032,14 +1074,39 @@ static void CG_QCShellModel( void ) {
 	}
 }
 
+static const char *CG_QCWeaponIconName( int weaponNum ) {
+	switch ( weaponNum ) {
+	case WP_GAUNTLET:         return "icons/iconw_qc_gauntlet";
+	case WP_MACHINEGUN:       return "icons/iconw_qc_machinegun";
+	case WP_HEAVY_MACHINEGUN: return "icons/iconw_qc_hmg";
+	case WP_SHOTGUN:          return "icons/iconw_qc_ssg";
+	case WP_BFG:              return "icons/iconw_qc_shotgun";
+	case WP_PLASMAGUN:        return "icons/iconw_qc_sng";
+	case WP_NAILGUN:          return "icons/iconw_qc_ng";
+	case WP_GRENADE_LAUNCHER: return "icons/iconw_qc_tribolt";
+	case WP_ROCKET_LAUNCHER:  return "icons/iconw_qc_rocket";
+	case WP_LIGHTNING:        return "icons/iconw_qc_lightning";
+	case WP_RAILGUN:          return "icons/iconw_qc_railgun";
+	default:                  return NULL;
+	}
+}
+
 static void CG_QCWeaponEffects( int weaponNum, weaponInfo_t *wi ) {
+	const char *qcIcon;
 	if ( !cgs.qcMode ) return;
 	if ( weaponNum == WP_NAILGUN || weaponNum == WP_PLASMAGUN ) {
 		wi->qcNailModel = trap_R_RegisterModel( "models/weapons/qc/sng/nail.iqm" );
 	}
+	qcIcon = CG_QCWeaponIconName( weaponNum );
+	if ( qcIcon ) {
+		qhandle_t icon = trap_R_RegisterShader( qcIcon );
+		if ( icon ) {
+			wi->weaponIcon = icon;
+			wi->ammoIcon = icon;
+		}
+	}
 	switch ( weaponNum ) {
 	case WP_SHOTGUN:
-		wi->weaponIcon = trap_R_RegisterShader( "icons/iconw_ssg" );
 		CG_QCShellModel();
 		break;
 	case WP_ROCKET_LAUNCHER: {
@@ -1059,7 +1126,6 @@ static void CG_QCWeaponEffects( int weaponNum, weaponInfo_t *wi ) {
 		MAKERGB( wi->flashDlightColor, 1, 1, 0 );
 		wi->flashSound[0] = trap_S_RegisterSound( "sound/weapons/shotgun/sshotf1b.wav", qfalse );
 		wi->ejectBrassFunc = CG_ShotgunEjectBrass;
-		wi->weaponIcon = trap_R_RegisterShader( "icons/iconw_shotgun" );
 		break;
 	case WP_PLASMAGUN:
 		wi->missileModel = trap_R_RegisterModel( "models/weaphits/nail.md3" );
@@ -1070,10 +1136,8 @@ static void CG_QCWeaponEffects( int weaponNum, weaponInfo_t *wi ) {
 		wi->wiTrailTime = 250;
 		MAKERGB( wi->flashDlightColor, 1, 0.75f, 0 );
 		wi->flashSound[0] = trap_S_RegisterSound( "sound/weapons/nailgun/wnalfire.wav", qfalse );
-		wi->weaponIcon = trap_R_RegisterShader( "icons/iconw_nailgun" );
 		break;
 	case WP_NAILGUN:
-		wi->weaponIcon = trap_R_RegisterShader( "icons/iconw_ng" );
 		break;
 	case WP_GRENADE_LAUNCHER: {
 		// Tri-bolt: the bolt from the weapon model, nose along +X like any missile
@@ -1287,7 +1351,13 @@ void CG_RegisterWeapon( int weaponNum ) {
 		weaponInfo->wiTrailTime = 700;
 		weaponInfo->trailRadius = 32;
 		MAKERGB( weaponInfo->flashDlightColor, 1, 0.70f, 0 );
-		weaponInfo->flashSound[0] = trap_S_RegisterSound( "sound/weapons/grenade/grenlf1a.wav", qfalse );
+		if ( cgs.qcMode ) {
+			weaponInfo->flashSound[0] = trap_S_RegisterSound( "sound/weapons/tribolt/fire.wav", qfalse );
+			cgs.media.triboltStickSound = trap_S_RegisterSound( "sound/weapons/tribolt/hitwall.wav", qfalse );
+			cgs.media.triboltExplosionSound = trap_S_RegisterSound( "sound/weapons/tribolt/explode.wav", qfalse );
+		} else {
+			weaponInfo->flashSound[0] = trap_S_RegisterSound( "sound/weapons/grenade/grenlf1a.wav", qfalse );
+		}
 		cgs.media.grenadeExplosionShader = trap_R_RegisterShader( "grenadeExplosion" );
 		break;
 
@@ -1957,6 +2027,88 @@ The main player will have this called for BOTH cases, so effects like light and
 sound should only be done on the world model case.
 =============
 */
+// The character's QC clip already moves both hands and the complete weapon.
+// Cancel only the held mesh's additional root motion; descendants retain
+// their pump, bolt, barrel and muzzle transforms.
+static void CG_LockGunRootToGrip(refEntity_t *gun) {
+	orientation_t rest, animated;
+	vec3_t reference[3], inverse[3], fixed[3], origin;
+	if ((!gun->oldframe && !gun->frame) || !trap_R_LerpTag(&rest,gun->hModel,0,0,0,"root") ||
+	    !trap_R_LerpTag(&animated,gun->hModel,gun->oldframe,gun->frame,1-gun->backlerp,"root")) return;
+	MatrixMultiply(rest.axis,gun->axis,reference);
+	for (int i=0;i<3;i++) for (int j=0;j<3;j++) inverse[i][j]=animated.axis[j][i];
+	MatrixMultiply(inverse,reference,fixed);
+	VectorCopy(gun->origin,origin);
+	for (int i=0;i<3;i++) {
+		VectorMA(origin,rest.origin[i],gun->axis[i],origin);
+		VectorMA(origin,-animated.origin[i],fixed[i],origin);
+	}
+	AxisCopy(fixed,gun->axis);
+	VectorCopy(origin,gun->origin);
+}
+
+static void CG_IndexMechanism(refEntity_t *gun, const weaponInfo_t *wi, centity_t *cent, int bank, qboolean ego) {
+	const playerEntity_t *pe = &cent->pe;
+	const weaponAnimClip_t *clip = NULL;
+	int start = 0, skip = 0, count = 0;
+	if (bank == 5 && wi->animFire.numFrames == 50 && cent->muzzleFlashTime >= pe->qcEquipStarted) {
+		// The combined IQM fire track contains the two 25-key QC barrel actions.
+		clip = &wi->animFire;
+		count = clip->numFrames / 2;
+		skip = (cent->qcDoubleBarrelShot & 1) ? 0 : count;
+		start = cent->muzzleFlashTime;
+	} else if (bank == 2 && !pe->qcTriggerHeld && pe->qcTriggerReleased >= pe->qcEquipStarted) {
+		clip = &wi->animSpin;
+		start = pe->qcTriggerReleased;
+	} else if (ego && wi->animReady.numFrames && cent->muzzleFlashTime < pe->qcEquipStarted &&
+	           pe->qcTriggerStarted < pe->qcEquipStarted) {
+		clip = &wi->animReady;
+		start = pe->qcEquipStarted;
+	}
+	if (!clip || !clip->numFrames || start <= 0) return;
+	if (!count) count = clip->numFrames;
+	float tick = (cg.time - start) * .001f * clip->fps;
+	if (tick >= 0 && tick < count) {
+		int key = (int)tick;
+		gun->oldframe = clip->firstFrame + skip + key;
+		gun->frame = gun->oldframe + (key+1 < count);
+		gun->backlerp = 1 - (tick-key);
+	} else if (bank == 5) {
+		gun->frame = gun->oldframe = wi->animIdle.firstFrame;
+		gun->backlerp = 0;
+	}
+}
+
+static qboolean CG_FlameSwordPlacement( refEntity_t *parent, const clientInfo_t *ci,
+	const centity_t *cent, qboolean view, refEntity_t *sword ) {
+	const int first = ci->qcFlameFirst[view];
+	const qhandle_t model = cgs.media.deathKnightFlameSword[view];
+	orientation_t *mount = &cgs.media.deathKnightFlameSwordMount;
+	orientation_t tag;
+	vec3_t gripAxis[3];
+
+	if ( !first || !model || parent->hModel != ci->qcPoseModel[view] ||
+	     parent->frame < first || (cent->currentState.eFlags & EF_DEAD) ||
+	     !trap_R_LerpTag(&tag, parent->hModel, parent->oldframe, parent->frame,
+	                    1 - parent->backlerp, "tag_flame_sword") ) {
+		return qfalse;
+	}
+	sword->hModel = model;
+	sword->customSkin = cgs.media.deathKnightFlameSwordSkin;
+	sword->renderfx = parent->renderfx;
+	sword->shadowPlane = parent->shadowPlane;
+	sword->nonNormalizedAxes = parent->nonNormalizedAxes;
+	VectorCopy(parent->lightingOrigin, sword->lightingOrigin);
+	VectorCopy(parent->origin, sword->origin);
+	for (int i = 0; i < 3; ++i)
+		VectorMA(sword->origin, tag.origin[i], parent->axis[i], sword->origin);
+	MatrixMultiply(tag.axis, parent->axis, gripAxis);
+	MatrixMultiply(mount->axis, gripAxis, sword->axis);
+	for (int i = 0; i < 3; ++i)
+		VectorMA(sword->origin, -mount->origin[i], sword->axis[i], sword->origin);
+	return qtrue;
+}
+
 void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent, int team ) {
 	refEntity_t	gun;
 	refEntity_t	offhand;
@@ -1974,18 +2126,29 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 		cent->currentState.weapon != WP_GRAPPLING_HOOK;
 	vec3_t cuffOffset = { 0, 0, 0 };
 	qhandle_t wornCuff = 0;
+	float heldScale = 1.0f;
 	ci = &cgs.clientinfo[ cent->currentState.clientNum ];
 	if (CG_BerserkVisible(slot) && !Q_stricmp(ci->modelName,"iqm_dsw_rig")) return;
 	weaponNum = cent->currentState.weapon;
 
 	CG_RegisterWeapon( weaponNum );
 	weapon = &cg_weapons[weaponNum];
+	const qboolean traceFlame = ci->flamePoseModel && cg_debugAnim.integer == 4 && slot == cg.clientNum;
+	refEntity_t sword = {0};
+	if ( ci->flamePoseModel && CG_FlameSwordPlacement(parent, ci, cent, ps != NULL, &sword) ) {
+		// A whole-model powerup shader would also cover the masked variants.
+		if ( !sword.customSkin ) CG_AddWeaponWithPowerups(&sword, &cent->currentState);
+		else if ( ps || !CG_PlayerHasCloakShader(&cent->currentState) ) trap_R_AddRefEntityToScene(&sword);
+		if ( traceFlame ) CG_Printf("FlameLoadout %d %d sword %d\n", cg.time, ps != NULL, sword.hModel);
+		return;
+	}
 
 	// add the weapon
 	memset( &gun, 0, sizeof( gun ) );
 	VectorCopy( parent->lightingOrigin, gun.lightingOrigin );
 	gun.shadowPlane = parent->shadowPlane;
 	gun.renderfx = parent->renderfx;
+	gun.nonNormalizedAxes = parent->nonNormalizedAxes;
 
 	// set custom shading for railgun refire rate
 	if ( ps ) {
@@ -2027,7 +2190,8 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 	CG_PositionEntityOnTag( &gun, parent, parent->hModel, "tag_weapon");
 	CG_SetWeaponAnimFrame( &gun, weaponNum, ps, cent, weapon );
     // Fit the QC cuff around this rider's mechanical palm in the world model.
-    if ( (!ps || parent->hModel == cg.viewArmModel) && cent->currentState.weapon == WP_GAUNTLET &&
+    if ( !(ci->qcGripTicks[0] && weapon->qcDefaultWeapon) &&
+         (!ps || parent->hModel == cg.viewArmModel) && cent->currentState.weapon == WP_GAUNTLET &&
          cent->currentState.clientNum >= 0 && cent->currentState.clientNum < MAX_CLIENTS &&
          (!Q_stricmp(cgs.clientinfo[cent->currentState.clientNum].modelName,"iqm_anw_rig") || (!Q_stricmp(ci->modelName,"iqm_viw_rig") || !Q_stricmp(ci->modelName,"iqm_stw_rig") || !Q_stricmp(ci->modelName,"iqm_sow_rig") || !Q_stricmp(ci->modelName,"iqm_slw_rig") || !Q_stricmp(ci->modelName,"iqm_sbw_rig") || !Q_stricmp(ci->modelName,"iqm_rnw_rig") || !Q_stricmp(ci->modelName,"iqm_nyw_rig") || !Q_stricmp(ci->modelName,"iqm_kew_rig") || !Q_stricmp(ci->modelName,"iqm_gaw_rig") || !Q_stricmp(ci->modelName,"iqm_eiw_rig") || !Q_stricmp(ci->modelName,"iqm_dsw_rig") || !Q_stricmp(ci->modelName,"iqm_dkw_rig") || !Q_stricmp(ci->modelName,"iqm_clw_rig") || !Q_stricmp(ci->modelName,"iqm_atw_rig") || !Q_stricmp(cgs.clientinfo[cent->currentState.clientNum].modelName,"iqm_bjw_rig"))) &&
          !Q_stricmp(variantCvars[VC_GAUNTLET].string,"gau") ) {
@@ -2042,14 +2206,38 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 		gun.frame = gun.oldframe = 0;
 		gun.backlerp = 0.0f;
 	}
-	if ( dual ) {
-		const qboolean rigDual = !Q_stricmp(ci->modelName,"iqm_bjw_rig") && (!ps || parent->hModel == cg.viewArmModel);
+	qboolean indexPose = parent->hModel && (parent->hModel == ci->qcPoseModel[ps != NULL] ||
+		(ps && parent->hModel == ci->qcGhostArms));
+	const int dualFirst = ci->qcDualFirst[ps != NULL];
+	const qboolean indexDual = indexPose && dualFirst > 0;
+	const float dualWeight = indexDual ?
+		(parent->oldframe >= dualFirst ? parent->backlerp : 0) +
+		(parent->frame >= dualFirst ? 1-parent->backlerp : 0) : dual;
+	const qboolean drawOffhand = indexDual ? dualWeight >= .55f : dual;
+	if (indexPose) CG_IndexMechanism(&gun, weapon, cent, CG_QCGripBank(weaponNum), ps != NULL);
+	if (ci->qcGripTicks[0] && weapon->qcDefaultWeapon &&
+	    (indexPose || parent->hModel == ci->torsoModel || parent->hModel == cg.viewArmModel)) {
+		heldScale = ci->qcGripScale[CG_QCGripBank(weaponNum)];
+		for (int i=0;i<3;i++) VectorScale(gun.axis[i],heldScale,gun.axis[i]);
+		gun.nonNormalizedAxes = qtrue;
+		if (!indexPose) CG_LockGunRootToGrip(&gun);
+	}
+	if ( drawOffhand ) {
+		const qboolean rigDual = !Q_stricmp(ci->modelName,"iqm_bjw_rig") &&
+			(indexDual || !ps || parent->hModel == cg.viewArmModel);
 		offhand = gun;
 		if ( rigDual ) {
 			CG_PositionEntityOnTag(&offhand, parent, parent->hModel, "tag_weapon2");
 			offhand.backlerp = gun.backlerp;
 			for (int i=0;i<3;i++) VectorMA(offhand.origin,cuffOffset[i],offhand.axis[i],offhand.origin);
-			if ( ps && wornCuff ) {
+			if (indexDual) {
+				if (weaponNum == WP_GAUNTLET && weapon->leftCuffIQM) {
+					offhand.hModel = weapon->leftCuffIQM;
+				} else {
+					for (int axis=0; axis<3; ++axis) VectorScale(offhand.axis[axis],heldScale,offhand.axis[axis]);
+					offhand.nonNormalizedAxes = qtrue;
+				}
+			} else if ( ps && wornCuff ) {
 				qhandle_t leftCuff = weapon->leftCuffIQM ? weapon->leftCuffIQM : trap_R_RegisterModel("models/weapons/qc/gau/bj_left.md3");
 				if ( leftCuff ) offhand.hModel = leftCuff;
 			}
@@ -2060,17 +2248,30 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 			VectorMA(gun.origin, -DotProduct(offset,left) - (ps ? 7 : 9), left, gun.origin);
 			VectorMA(gun.origin, ps ? 14 : 18, left, offhand.origin);
 		}
+		if (indexDual && ci->qcDualAnimated && dual && weaponNum != WP_GAUNTLET &&
+		    weapon->animIdle.numFrames && cent->muzzleFlashTime >= cent->pe.qcEquipStarted) {
+			// The copied model also inherited the firing hand's mechanism animation.
+			refEntity_t *resting = cg.afterliveLeftShot[slot] ? &gun : &offhand;
+			resting->frame = resting->oldframe = weapon->animIdle.firstFrame;
+			resting->backlerp = 0;
+		}
 		if ( offhand.hModel != weapon->weaponModel && offhand.hModel != weapon->wornCuffIQM && offhand.hModel != weapon->leftCuffIQM ) {
 			offhand.frame = offhand.oldframe = 0;
 			offhand.backlerp = 0.0f;
 		}
 		CG_AddWeaponWithPowerups( &offhand, &cent->currentState );
 	}
+	if (indexDual && cg_debugAnim.integer == 4 && slot == cg.clientNum) {
+		CG_Printf("DualWeapon %d %d %d %.4f %d %d %d\n", weaponNum, ps != NULL, dual, dualWeight,
+		          drawOffhand, dual && drawOffhand && cg.afterliveLeftShot[slot],
+		          drawOffhand && offhand.hModel == weapon->leftCuffIQM);
+	}
 	if (cg_debugAnim.integer >= 3 && weapon->hasWeaponAnims) {
-		CG_Printf("WeaponIQM slot=%d view=%d cuff=%d frame=%d next=%d lerp=%.3f\n",
-		          weaponNum, ps != NULL, gun.hModel == weapon->wornCuffIQM, gun.oldframe, gun.frame, gun.backlerp);
+		CG_Printf("WeaponIQM slot=%d view=%d cuff=%d frame=%d next=%d lerp=%.3f scale=%.5f\n",
+		          weaponNum, ps != NULL, gun.hModel == weapon->wornCuffIQM, gun.oldframe, gun.frame, gun.backlerp, heldScale);
 	}
 	CG_AddWeaponWithPowerups( &gun, &cent->currentState );
+	if ( traceFlame ) CG_Printf("FlameLoadout %d %d gun\n", cg.time, ps != NULL);
 
 	// add the spinning barrel
 	if ( weapon->barrelModel ) {
@@ -2078,6 +2279,7 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 		VectorCopy( parent->lightingOrigin, barrel.lightingOrigin );
 		barrel.shadowPlane = parent->shadowPlane;
 		barrel.renderfx = parent->renderfx;
+		barrel.nonNormalizedAxes = gun.nonNormalizedAxes;
 
 		barrel.hModel = weapon->barrelModel;
 		angles[YAW] = 0;
@@ -2088,7 +2290,7 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 		CG_PositionRotatedEntityOnTag( &barrel, &gun, weapon->weaponModel, "tag_barrel" );
 
 		CG_AddWeaponWithPowerups( &barrel, &cent->currentState );
-		if ( dual ) {
+		if ( drawOffhand ) {
 			AnglesToAxis( angles, barrel.axis );
 			CG_PositionRotatedEntityOnTag( &barrel, &offhand, offhand.hModel, "tag_barrel" );
 			CG_AddWeaponWithPowerups( &barrel, &cent->currentState );
@@ -2105,6 +2307,7 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 		VectorCopy( parent->lightingOrigin, hook.lightingOrigin );
 		hook.shadowPlane = parent->shadowPlane;
 		hook.renderfx = parent->renderfx;
+		hook.nonNormalizedAxes = gun.nonNormalizedAxes;
 		hook.hModel = weapon->attachedAmmoModel;
 		AnglesToAxis( still, hook.axis );
 		CG_PositionRotatedEntityOnTag( &hook, &gun, weapon->weaponModel, "tag_ammo" );
@@ -2141,7 +2344,7 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 			cg.shotgunEjection[slot][hand].time = cg.time;
 		}
 	}
-	if ( dual && cg.afterliveLeftShot[slot] ) gun = offhand;
+	if ( dual && drawOffhand && cg.afterliveLeftShot[slot] ) gun = offhand;
 
 	const qcWeaponFx_t *fx = &qcWeaponFx[weaponNum];
 	qboolean flipbook = cgs.qcMode && weapon->qcFlashFrames[0];
@@ -2172,6 +2375,7 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 	VectorCopy( parent->lightingOrigin, flash.lightingOrigin );
 	flash.shadowPlane = parent->shadowPlane;
 	flash.renderfx = parent->renderfx;
+	flash.nonNormalizedAxes = gun.nonNormalizedAxes;
 
 	flash.hModel = weapon->flashModel;
 	if (!flash.hModel && !flipbook) {
@@ -2278,12 +2482,98 @@ static int CG_AthenaGauntletFrame( const clientInfo_t *ci, int bankOffset, int f
 	return bankOffset + swing->firstFrame + phase;
 }
 
+// Scale the projected rig about the bottom centre. Uniform scaling about
+// the eye would cancel out in perspective. Keep depth and near clipping intact.
+static void CG_ScaleViewRig(refEntity_t *hand) {
+	const float scale = Com_Clamp(50,130,cg_gunScale.integer) * .01f;
+	if (scale == 1) return;
+	const vec3_t *view = cg.refdef.viewaxis;
+	const float bottom = tanf(cg.refdef.fov_y * (M_PI / 360.0));
+	vec3_t relative;
+	VectorSubtract(hand->origin,cg.refdef.vieworg,relative);
+	for (int i=0;i<4;i++) {
+		float *v = i<3 ? hand->axis[i] : relative;
+		float y = DotProduct(v,view[1]);
+		float z = DotProduct(v,view[2]) + bottom * DotProduct(v,view[0]);
+		VectorMA(v,(scale-1)*y,view[1],v);
+		VectorMA(v,(scale-1)*z,view[2],v);
+	}
+	VectorAdd(cg.refdef.vieworg,relative,hand->origin);
+	hand->nonNormalizedAxes = qtrue;
+}
+
+// The berserk1 bank ends with 231 unarmed frames. The Index BACKup pivot
+// in arms_qc coordinates is fixed across IN, both punches, locomotion and
+// OUT. Use the same mix as the IQM pose, including when a weapon returns.
+static void CG_FrameBerserkHands( refEntity_t *hand, const clientInfo_t *ci ) {
+	const int first = ci->qcBerserkFirst[1];
+	if ( !first || hand->hModel != ci->qcPoseModel[1] ) return;
+	const float oldPose = hand->oldframe >= first && hand->oldframe < first + 231;
+	const float newPose = hand->frame >= first && hand->frame < first + 231;
+	const float weight = newPose + (oldPose - newPose) * hand->backlerp;
+	if ( weight <= 0 ) return;
+
+	// Remove only the equipped gun's translation. Use one fixed pivot for
+	// both fists so each punch retains its full lateral travel.
+	const vec3_t pivot = { 0.0f, 2.87f, -0.21f };
+	const vec3_t gunOffset = { cg_gun_x.value, cg_gun_y.value, cg_gun_z.value };
+	for ( int i = 0; i < 3; ++i ) {
+		VectorMA( hand->origin, -weight * gunOffset[i], cg.refdef.viewaxis[i], hand->origin );
+		VectorMA( hand->origin, -weight * pivot[i], hand->axis[i], hand->origin );
+	}
+}
+
+static void CG_FrameQCViewWeapon( refEntity_t *hand, const clientInfo_t *ci, const centity_t *cent ) {
+	const float halfX = tanf(cg.refdef.fov_x * (M_PI / 360.0));
+	const float halfY = tanf(cg.refdef.fov_y * (M_PI / 360.0));
+	const float aspect = (float)cg.refdef.width / cg.refdef.height;
+	// The native arms were framed at 90 degrees in a 4:3 view. Keep the
+	// corresponding vertical lens; wider viewports can show more at the sides.
+	const float horizontal = halfX / (0.75f * aspect);
+	const float vertical = halfY / 0.75f;
+	const vec3_t *view = cg.refdef.viewaxis;
+	vec3_t offset;
+	CG_FrameBerserkHands( hand, ci );
+	VectorSubtract(hand->origin, cg.refdef.vieworg, offset);
+	VectorMA(hand->origin, DotProduct(offset, view[1]) * (horizontal - 1), view[1], hand->origin);
+	VectorMA(hand->origin, DotProduct(offset, view[2]) * (vertical - 1), view[2], hand->origin);
+	for (int i = 0; i < 3; ++i) {
+		VectorMA(hand->axis[i], DotProduct(hand->axis[i], view[1]) * (horizontal - 1), view[1], hand->axis[i]);
+		VectorMA(hand->axis[i], DotProduct(hand->axis[i], view[2]) * (vertical - 1), view[2], hand->axis[i]);
+	}
+	hand->nonNormalizedAxes = qtrue;
+	CG_ScaleViewRig(hand);
+
+	refEntity_t sword = {0};
+	if ( !ci->flamePoseModel || !CG_FlameSwordPlacement(hand, ci, cent, qtrue, &sword) ) return;
+
+	// Give the hand and prop the same near-plane clearance. Let the sweep
+	// travel through the view edges without pushing the arms away from the body.
+	char nearText[32];
+	trap_Cvar_VariableStringBuffer("r_znear", nearText, sizeof(nearText));
+	const float nearDistance = fmaxf(4.0f, atof(nearText)) + 1.0f;
+	vec3_t bounds[2], relative;
+	trap_R_ModelBounds(sword.hModel, bounds[0], bounds[1]);
+	VectorSubtract(sword.origin, cg.refdef.vieworg, relative);
+	float nearest = DotProduct(relative, view[0]);
+	for (int i = 0; i < 3; ++i) {
+		const float axis = DotProduct(sword.axis[i], view[0]);
+		nearest += axis * bounds[axis < 0][i];
+	}
+	const float advance = fmaxf(0.0f, nearDistance - nearest);
+	VectorMA(hand->origin, advance, view[0], hand->origin);
+	if ( cg_debugAnim.integer == 4 ) {
+		CG_Printf("FlameSwordEye %d %.2f %.2f %.3f %.3f %.3f %.3f\n", cg.time,
+			cg.refdef.fov_x, cg.refdef.fov_y, nearest + advance, advance, horizontal, vertical);
+	}
+}
+
 void CG_AddViewWeapon( playerState_t *ps ) {
 	refEntity_t	hand;
 	centity_t	*cent;
 	const clientInfo_t *ci;
 	const weaponInfo_t *weapon;
-	vec3_t		fovOffset;
+	vec3_t		fovOffset = {0};
 	vec3_t		angles;
 
 	if ( ps->persistant[PERS_TEAM] == TEAM_SPECTATOR ) {
@@ -2322,19 +2612,18 @@ void CG_AddViewWeapon( playerState_t *ps ) {
 		return;
 	}
 
-	// drop gun lower at higher fov
-	if ( cgs.fov > 90.0 ) {
-		fovOffset[0] = 0;
-		fovOffset[2] = -0.2 * ( cgs.fov - 90.0 );
-	} else {
-		// move gun forward at lowerer fov
-		fovOffset[0] = -0.2 * ( cgs.fov - 90.0 );
-		fovOffset[2] = 0;
-	}
-
 	cent = &cg.predictedPlayerEntity;	// &cg_entities[cg.snap->ps.clientNum];
 	CG_RegisterWeapon( ps->weapon );
 	weapon = &cg_weapons[ ps->weapon ];
+	ci = &cgs.clientinfo[ps->clientNum];
+	const qboolean ghostArms = ci->qcGhostArms && ps->pm_type == PM_NORMAL &&
+		cg.afterliveGhostUntil > cg.time && cent->currentState.weapon == ps->weapon;
+	const qboolean nativeArms = ghostArms || (cg.viewTorsoFrame == cg.clientFrame && cg.viewQCArms.hModel &&
+		ps->pm_type == PM_NORMAL && cent->currentState.weapon == ps->weapon);
+	if ( !nativeArms ) {
+		if ( cgs.fov > 90.0f ) fovOffset[2] = -0.2f * (cgs.fov - 90.0f);
+		else fovOffset[0] = -0.2f * (cgs.fov - 90.0f);
+	}
 
 	memset (&hand, 0, sizeof(hand));
 
@@ -2366,7 +2655,29 @@ void CG_AddViewWeapon( playerState_t *ps ) {
 	// Reuse the local champion's animated grip and ability poses. Anchor the
 	// idle grip to camera space, so recoil and weapon switches remain animated.
 	ci = &cgs.clientinfo[ps->clientNum];
-	if (weapon->qcGripModel && cg.viewTorsoFrame == cg.clientFrame && cg.viewTorso.hModel &&
+	if (nativeArms) {
+		// Native ego arms are already authored relative to the camera. The
+		// independent animated Gun_pose tag places the held gun on this rig.
+		hand.hModel = cg.viewQCArms.hModel;
+		hand.oldframe = cg.viewQCArms.oldframe;
+		hand.frame = cg.viewQCArms.frame;
+		hand.backlerp = cg.viewQCArms.backlerp;
+		if (ghostArms) {
+			// The one-shot Index gesture starts and ends in the equipped grip.
+			const float phase = Com_Clamp(0, 30, (2500 - (cg.afterliveGhostUntil - cg.time)) * .03f);
+			const int sample = (int)phase;
+			hand.hModel = ci->qcGhostArms;
+			hand.oldframe = CG_QCGripBank(ps->weapon) * 31 + sample;
+			hand.frame = hand.oldframe + (sample < 30);
+			hand.backlerp = 1 - (phase - sample);
+		}
+		hand.customSkin = cg.viewTorso.customSkin;
+		CG_FrameQCViewWeapon(&hand, ci, cent);
+		VectorCopy(hand.origin, hand.oldorigin);
+		if (cg.viewQCHook) CG_RecordHookHand(ps->clientNum, &hand);
+		CG_TraceSupportHand(&hand, 1, ps->weapon);
+		CG_AddRefEntityWithPowerups(&hand, &cent->currentState, ci->team);
+	} else if (weapon->qcGripModel && cg.viewTorsoFrame == cg.clientFrame && cg.viewTorso.hModel &&
 			ps->pm_type == PM_NORMAL && !Q_strncmp(ci->modelName,"iqm_",4)) {
 		refEntity_t arms = cg.viewTorso;
 		const qboolean hook = arms.hModel == cgs.media.athenaHookUpper;
@@ -2427,6 +2738,7 @@ void CG_AddViewWeapon( playerState_t *ps ) {
 			VectorMA(arms.origin,lateral,hand.axis[1],arms.origin);
 			VectorMA(arms.origin,position[2],hand.axis[2],arms.origin);
 			for (int i=0;i<3;i++) VectorMA(arms.origin,-grip.origin[i],arms.axis[i],arms.origin);
+			CG_ScaleViewRig(&arms);
 			VectorCopy(arms.origin,arms.oldorigin);
 			arms.renderfx = hand.renderfx;
 			arms.hModel = cg.viewArmModel;
@@ -2443,6 +2755,12 @@ void CG_AddViewWeapon( playerState_t *ps ) {
 			CG_AddRefEntityWithPowerups(&arms,&cent->currentState,ci->team);
 			hand = arms;
 		}
+	}
+	if ( cg_debugAnim.integer == 4 && cg.viewTorsoFrame == cg.clientFrame && hand.hModel &&
+	     (nativeArms || hand.hModel == cg.viewArmModel) ) {
+		CG_Printf("RosterPose %d 1 %s %d %d %d %d %d %d %d %d\n", cg.time, ci->modelName,
+			cg.viewRosterLegsFrame, cent->currentState.legsAnim & ~ANIM_TOGGLEBIT, ps->weapon,
+			hand.hModel, hand.oldframe, hand.frame, nativeArms, cg.viewRosterAbility);
 	}
 	// add everything onto the hand
 	CG_AddPlayerWeapon( &hand, ps, &cg.predictedPlayerEntity, ps->persistant[PERS_TEAM] );
@@ -2486,6 +2804,7 @@ void CG_FireWeapon( centity_t *cent ) {
 	// mark the entity as muzzle flashing, so when it is added it will
 	// append the flash to the weapon model
 	cent->muzzleFlashTime = cg.time;
+	if (CG_QCGripBank(ent->weapon) == 5) cent->qcDoubleBarrelShot ^= 1;
 	if ( cent->currentState.clientNum >= 0 && cent->currentState.clientNum < MAX_CLIENTS &&
 		cg.afterliveDualUntil[cent->currentState.clientNum] > cg.time ) {
 		cg.afterliveLeftShot[cent->currentState.clientNum] = !cg.afterliveLeftShot[cent->currentState.clientNum];
@@ -2531,7 +2850,7 @@ CG_MissileHitWall
 Caused by an EV_MISSILE_MISS event, or directly by local bullet tracing
 =================
 */
-void CG_MissileHitWall( weapon_t weapon, int clientNum, vec3_t origin, vec3_t dir, impactSound_t soundType ) {
+static void CG_MissileImpact( weapon_t weapon, int clientNum, vec3_t origin, vec3_t dir, impactSound_t soundType, sfxHandle_t grenadeSound ) {
 	qhandle_t		mod;
 	qhandle_t		mark;
 	qhandle_t		shader;
@@ -2605,7 +2924,7 @@ void CG_MissileHitWall( weapon_t weapon, int clientNum, vec3_t origin, vec3_t di
 	case WP_GRENADE_LAUNCHER:
 		mod = cgs.media.dishFlashModel;
 		shader = cgs.media.grenadeExplosionShader;
-		sfx = cgs.media.sfx_rockexp;
+		sfx = grenadeSound;
 		mark = cgs.media.burnMarkShader;
 		radius = 64;
 		light = GL_EXPLOSION_RADIUS;
@@ -2759,6 +3078,15 @@ void CG_MissileHitWall( weapon_t weapon, int clientNum, vec3_t origin, vec3_t di
 	}
 }
 
+
+void CG_MissileHitWall( weapon_t weapon, int clientNum, vec3_t origin, vec3_t dir, impactSound_t soundType ) {
+	CG_MissileImpact( weapon, clientNum, origin, dir, soundType, cgs.media.sfx_rockexp );
+}
+
+void CG_TriboltExplosion( vec3_t origin, vec3_t dir ) {
+	CG_RegisterWeapon( WP_GRENADE_LAUNCHER );
+	CG_MissileImpact( WP_GRENADE_LAUNCHER, 0, origin, dir, IMPACTSOUND_DEFAULT, cgs.media.triboltExplosionSound );
+}
 
 /*
 =================

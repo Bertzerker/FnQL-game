@@ -73,6 +73,41 @@ void CG_BerserkFrames(int slot,refEntity_t *torso) {
     }
 }
 
+// berserk1 layout from bake_doom_berserk.py. Only the hands have IN and OUT.
+void CG_IndexBerserkFrames(const centity_t *cent, int view, int first, refEntity_t *part) {
+	const int slot = cent->currentState.clientNum;
+	const int elapsed = cg.time - raiseUntil[slot];
+	const int remaining = berserkUntil[slot] - cg.time;
+	const int punch = cg.time - fistAt[slot];
+	int base = 34, span = view ? 100 : 18;
+	float tick = 0;
+	if (elapsed < 0) {
+		if (view) {
+			base = 203;
+			tick = Com_Clamp(0,21,(elapsed + BERSERK_RAISE_SHOWN - 100)*.03f);
+		}
+	} else if (fistBase[slot] && punch >= 0 && punch < 400) {
+		// Compress all 17 samples into the server's 400 ms punch interval.
+		base = fistBase[slot] == 161 ? 0 : 17;
+		tick = punch * .04f;
+	} else if (view && remaining <= 167) {
+		base = 225;
+		tick = Com_Clamp(0,5,(167-remaining)*.03f);
+	} else {
+		const int anim = cent->currentState.legsAnim & ~ANIM_TOGGLEBIT;
+		if (anim == LEGS_WALK || anim == LEGS_WALKCR || anim == LEGS_BACK ||
+		    anim == LEGS_RUN || anim == LEGS_BACKWALK || anim == LEGS_BACKCR) {
+			const qboolean run = anim == LEGS_RUN || anim == LEGS_BACK;
+			base = (view ? 135 : 53) + (run ? 43 : 0);
+			span = view && run ? 24 : 42;
+		}
+		tick = fmodf(elapsed*.03f,span);
+	}
+	part->oldframe = first + base + (int)tick;
+	part->frame = part->oldframe + (tick > (int)tick);
+	part->backlerp = 1 - (tick - (int)tick);
+}
+
 qboolean CG_AfterliveBerserkCommand( const char *cmd ) {
 	int client;
 

@@ -52,32 +52,51 @@ sfxHandle_t CG_QLVoice(const char *file) {
 }
 
 /* Retail award event 0x1001c410 and media registration 0x10021efa/24692.
- * IDs belong to this event, not the persistent Q3 award-counter indices. */
+ * These IDs belong to the event. Register every variant during level load.
+ * The random choice still happens exactly once per qualifying event. */
+static const struct { const char *shader; const char *voices[3]; } awards[] = {
+    {"medal_combokill", {"combokill1", "combokill2", "combokill3"}},
+    {"medal_rampage", {"rampage1", "rampage2", "rampage3"}},
+    {"medal_midair", {"midair1", "midair2", "midair3"}},
+    {"medal_revenge", {"revenge1", "revenge2", "revenge3"}},
+    {"medal_perforated", {"perforated"}},
+    {"medal_headshot", {"headshot"}},
+    {"medal_accuracy", {"accuracy"}},
+    {"medal_quadgod", {"quad_god"}},
+    {"medal_firstfrag", {"first_frag"}},
+    {"medal_perfect", {"perfect"}}
+};
+static qhandle_t awardShaders[ARRAY_LEN(awards)];
+static sfxHandle_t awardSounds[ARRAY_LEN(awards)][ARRAY_LEN(awards[0].voices)];
+static int awardAnnouncer;
+
+void CG_RegisterQLAwardShaders(void) {
+    int i;
+    for (i = 0; i < ARRAY_LEN(awards); ++i)
+        awardShaders[i] = trap_R_RegisterShaderNoMip(awards[i].shader);
+}
+
 static void CG_QLAward(const entityState_t *event) {
-    static const struct { const char *medal, *voice; int variants; } awards[] = {
-        {"combokill", "combokill", 3}, {"rampage", "rampage", 3},
-        {"midair", "midair", 3}, {"revenge", "revenge", 3},
-        {"perforated", "perforated", 1}, {"headshot", "headshot", 1},
-        {"accuracy", "accuracy", 1}, {"quadgod", "quad_god", 1},
-        {"firstfrag", "first_frag", 1}, {"perfect", "perfect", 1}
-    };
-    int id = event->generic1;
-    char voice[MAX_QPATH], medal[MAX_QPATH];
+    int id = event->generic1, variant;
+    sfxHandle_t sound;
     if (!cg.snap || event->clientNum != cg.snap->ps.clientNum ||
         id < 0 || id >= ARRAY_LEN(awards) || event->modelindex2 < 0) return;
-    if (awards[id].variants > 1)
-        Com_sprintf(voice, sizeof(voice), "%s%d", awards[id].voice, 1 + rand() % awards[id].variants);
-    else
-        Com_sprintf(voice, sizeof(voice), "%s", awards[id].voice);
-    Com_sprintf(medal, sizeof(medal), "medal_%s", awards[id].medal);
-    CG_PushReward(CG_QLVoice(voice), trap_R_RegisterShaderNoMip(medal),
-                  id == 8 ? 1 : event->modelindex2);
+    variant = awards[id].voices[1] ? rand() % ARRAY_LEN(awards[id].voices) : 0;
+    /* Honour an announcer switch made while the level is running. */
+    sound = cg_announcer.integer == awardAnnouncer ? awardSounds[id][variant]
+                                                  : CG_QLVoice(awards[id].voices[variant]);
+    CG_PushReward(sound, awardShaders[id], id == 8 ? 1 : event->modelindex2);
 }
 
 void CG_RegisterQLEventSounds(void) {
-    int surface, variant;
+    int surface, variant, i;
     char path[MAX_QPATH];
     const char *names[2] = {"snow", "wood"};
+    awardAnnouncer = cg_announcer.integer;
+    for (i = 0; i < ARRAY_LEN(awards); ++i) {
+        for (variant = 0; variant < ARRAY_LEN(awards[i].voices) && awards[i].voices[variant]; ++variant)
+            awardSounds[i][variant] = CG_QLVoice(awards[i].voices[variant]);
+    }
     for (surface = 0; surface < 2; ++surface) {
         for (variant = 0; variant < 4; ++variant) {
             Com_sprintf(path, sizeof(path), "sound/player/footsteps/%s%d.ogg",

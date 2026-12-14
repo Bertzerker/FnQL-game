@@ -1394,8 +1394,7 @@ The champions as the game draws them. With the default skin cgame replaces a
 champion's Quake Champions MD3 by its IQM rig (CG_ApplyChampionRig, same table
 as cgChampionRigs), so the picker shows that rig too; the old MD3 preview
 (models/players/qc_<name>/preview + head.md3) had other proportions and heads.
-The palette skins (color, sport, fullbright) are still the MD3 in the game and
-keep the MD3 preview.
+All outfits share the same IQM geometry and idle pose.
 */
 static const struct { const char *champion, *rig; } uiChampionRigs[] = {
 	{ "qc_nyx", "iqm_nyw_rig" }, { "qc_doom_slayer", "iqm_dsw_rig" },
@@ -1408,15 +1407,18 @@ static const struct { const char *champion, *rig; } uiChampionRigs[] = {
 	{ "qc_clutch", "iqm_clw_rig" }, { "qc_bj", "iqm_bjw_rig" }
 };
 
+const char *UI_OutfitSkin(const char *model) {
+	const char *slash = strchr(model, '/');
+	if (!slash || !slash[1] || !Q_stricmp(slash + 1, "sport")) return "default";
+	return slash + 1;
+}
+
 static qboolean UI_SplitModel(const char *value, char *model, int size, const char **skin) {
 	char *slash;
 	Q_strncpyz(model, value, size);
 	slash = strchr(model, '/');
-	*skin = "default";
-	if (slash) {
-		*slash = 0;
-		if (slash[1]) *skin = value + (slash - model) + 1;
-	}
+	if (slash) *slash = 0;
+	*skin = UI_OutfitSkin(value);
 	return model[0] != 0;
 }
 
@@ -1427,7 +1429,7 @@ qboolean UI_RegisterChampionRig(playerInfo_t *pi, const char *modelSkinName, con
 
 	if (!UI_SplitModel(modelSkinName, model, sizeof(model), &skin) ||
 		!UI_SplitModel(headModelSkinName, head, sizeof(head), &headSkin) ||
-		Q_stricmp(skin, "default") || Q_stricmp(headSkin, "default") || Q_stricmp(model, head)) {
+		Q_stricmp(model, head)) {
 		return qfalse;
 	}
 	for (i = 0; i < ARRAY_LEN(uiChampionRigs); i++) {
@@ -1442,12 +1444,30 @@ qboolean UI_RegisterChampionRig(playerInfo_t *pi, const char *modelSkinName, con
 	pi->headModel = trap_R_RegisterModel(va("models/players/%s/head.iqm", rig));
 	Com_sprintf(filename, sizeof(filename), "models/players/%s/animation.cfg", rig);
 	if (pi->legsModel && pi->torsoModel && pi->headModel &&
-		UI_RegisterClientSkin(pi, rig, "default", rig, "default", "") &&
+		UI_RegisterClientSkin(pi, rig, skin, rig, headSkin, "") &&
 		UI_ParseAnimationFile(filename, pi->animations)) {
-		UI_MeasurePortrait(pi, qtrue);
+		vec3_t mins, maxs;
+		char bounds[192];
+		fileHandle_t file;
+		int length = trap_FS_FOpenFile(va("models/players/%s/portrait.cfg", rig), &file, FS_READ);
+		bounds[0] = 0;
+		if (file) {
+			if (length > 0 && length < sizeof(bounds)) {
+				trap_FS_Read(bounds, length, file);
+				bounds[length] = 0;
+			}
+			trap_FS_FCloseFile(file);
+		}
+		if (sscanf(bounds, "%f %f %f %f %f %f", &mins[0], &mins[1], &mins[2],
+			&maxs[0], &maxs[1], &maxs[2]) == 6 &&
+			maxs[0] > mins[0] && maxs[1] > mins[1] && maxs[2] > mins[2]) {
+			VectorAdd(mins, maxs, pi->portraitCenter);
+			VectorScale(pi->portraitCenter, 0.5f, pi->portraitCenter);
+			VectorSubtract(maxs, pi->portraitCenter, pi->portraitHalfSize);
+		} else UI_MeasurePortrait(pi, qtrue);
 		return qtrue;
 	}
-	Com_Printf("Champion rig %s incomplete, using the MD3 preview\n", rig);
+	Com_Printf("Champion preview unavailable: %s/%s\n", rig, skin);
 	pi->legsModel = pi->torsoModel = pi->headModel = 0;
 	pi->legsSkin = pi->torsoSkin = pi->headSkin = 0;
 	memset(pi->animations, 0, sizeof(pi->animations));

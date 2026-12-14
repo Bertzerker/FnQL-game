@@ -14,6 +14,7 @@ enum { UI_BLUETEAM1 = 1024, UI_BLUETEAM2 = 1025, UI_BLUETEAM3 = 1026, UI_BLUETEA
 
 enum { UI_PLAYERLOGO=1100, UI_PLAYERLOGO_METAL, UI_PLAYERLOGO_NAME, UI_OPPONENTLOGO, UI_OPPONENTLOGO_METAL, UI_OPPONENTLOGO_NAME };
 void UI_QLGameTypes(void);
+void UI_QLRegisterIcons(void);
 int UI_QLArenaTypeBits(const char *types);
 int UI_QLMapCount(void);
 int UI_QLMapIndex(int row);
@@ -482,6 +483,7 @@ void UI_PlayerInfo_SetModel( playerInfo_t *pi, const char *model, const char *he
 void UI_PlayerInfo_SetInfo( playerInfo_t *pi, int legsAnim, int torsoAnim, vec3_t viewAngles, vec3_t moveAngles, weapon_t weaponNum, qboolean chat );
 qboolean UI_RegisterPreviewModel(playerInfo_t *pi, const char *model, const char *head, const char *team, qboolean portrait);
 qboolean UI_RegisterChampionRig(playerInfo_t *pi, const char *model, const char *head);
+const char *UI_OutfitSkin(const char *model);
 qboolean UI_RegisterClientModelname( playerInfo_t *pi, const char *modelSkinName , const char *headName, const char *teamName);
 
 //

@@ -632,3 +632,36 @@ comments and docs/PLAN.md):
   supplies Hourglass and Special Health at indices 60 and 61. The server
   and client restore the sentinel when they load a stock map. QC presentation
   cvars follow the retail cgame rows and use local flags.
+- Warpath and Domination bots use reachable capture zones as team goals.
+  They keep moving toward their point in combat and can hold it while firing.
+  At fixed Domination points, the last guard favors holding until relief
+  arrives. A contested point can draw support while another bot travels to
+  it. Defenders can dodge a visible intruder inside their point.
+  At a contested point guards prioritize a visible intruder over a fight
+  outside the radius. A guard pushed just outside can return, and an
+  uncovered friendly point attracts a replacement. Idle guards scan open
+  approaches. With one of three points held, a second attacker can support
+  a teammate already inside another point. Free bots prioritize coverage of
+  the point between the two outer objectives and can reinforce a fight
+  there while a stationed outer guard continues to cover its own point.
+  At fixed point B, one living bot holds the post until another arrives
+  inside its capture radius. The relief order skips the last guard of an
+  owned outer point. Knockback, death and ownership changes still apply.
+  After a Warpath portal crossing, nearby escorts keep the entrance as their
+  movement goal for up to four seconds, including while wounded.
+  Warpath bots also consider available armor and Mega Health within a short
+  detour. They use the champion's pickup limits and stay with a contested
+  point when already in its capture radius.
+  The loading screen, HUD and match summary identify Warpath using the
+  server's Warpath flag. Standard Domination keeps its own name and tag.
+- AfterLive caches Quake Live award shaders and voice variants at map load.
+  Selection still follows the local event, announcer preference and stock
+  fallback. Classic reward voices, common clock cues and pickup icons are
+  warmed there too. The UI registers the weapon icons and modification
+  marker at asset initialization and uses those handles in owner draws.
+  QC maps preload the action sound pools for every supported champion
+  and Athena's voice durations once so late joins and switches need no
+  first-use file probes. Playback still controls cooldowns and random choices.
+- The native AfterLive client accepts cg_shadows 2 for stencil volumes in
+  addition to the retail 0 and 1. Its default remains 1. Stencil mode skips
+  the ground mark trace and uses the existing renderer path.

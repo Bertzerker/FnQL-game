@@ -19,6 +19,17 @@ static const char *const modeTokens[] = {
     "har", "ft", "dom", "ad", "rr"
 };
 
+static qhandle_t weaponIcons[WP_NUM_WEAPONS], modifiedIcon;
+
+void UI_QLRegisterIcons(void) {
+    int i;
+    for (i = 1; i < WP_NUM_WEAPONS; ++i) {
+        const gitem_t *weapon = BG_FindItemForWeapon(i);
+        weaponIcons[i] = weapon && weapon->icon ? trap_R_RegisterShaderNoMip(weapon->icon) : 0;
+    }
+    modifiedIcon = trap_R_RegisterShaderNoMip("icons/modified.tga");
+}
+
 void UI_QLGameTypes(void) {
     int i;
     uiInfo.numGameTypes = uiInfo.numJoinGameTypes = GT_MAX_GAME_TYPE;
@@ -50,6 +61,7 @@ int UI_QLArenaTypeBits(const char *types) {
 
 int UI_QLMapIndex(int row) {
     int filter = (int)trap_Cvar_VariableValue("ui_cvGameType"), i;
+    if (filter == GT_MAX_GAME_TYPE) filter = GT_DOMINATION; /* AfterLive Warpath */
     if (row < 0) return -1;
     for (i = 0; i < uiInfo.mapCount; ++i) {
         if (filter >= 0 && filter < GT_MAX_GAME_TYPE && !(uiInfo.mapList[i].typeBits & (1 << filter))) continue;
@@ -60,6 +72,7 @@ int UI_QLMapIndex(int row) {
 
 int UI_QLMapCount(void) {
     int count = 0, i, filter = (int)trap_Cvar_VariableValue("ui_cvGameType");
+    if (filter == GT_MAX_GAME_TYPE) filter = GT_DOMINATION;
     for (i = 0; i < uiInfo.mapCount; ++i)
         if (filter < 0 || filter >= GT_MAX_GAME_TYPE || (uiInfo.mapList[i].typeBits & (1 << filter))) ++count;
     return count;
@@ -137,6 +150,33 @@ void UI_QLAnnouncerChanged(vmCvar_t *cvar) {
     trap_Cvar_Set("ui_announcer", va("%i", cvar->integer));
 }
 
+static void UI_RendererSettingsPage(int page) {
+    menuDef_t *menu = Menus_FindByName("afterlive_renderer");
+    char names[MAX_STRING_CHARS], *cursor = names;
+    int count = (int)trap_Cvar_VariableValue("ui_fnqlRendererCount");
+    int pages = count ? (count + 15) / 16 : 1, row;
+    if (!menu) return;
+    page = (int)Com_Clamp(0, pages - 1, page);
+    trap_Cvar_Set("ui_fnqlRendererPage", va("%d", page));
+    trap_Cvar_Set("ui_fnqlRendererStatus", va("Page %d / %d   (%d settings)", page + 1, pages, count));
+    trap_Cvar_VariableStringBuffer(va("ui_fnqlRendererGroup%d", page), names, sizeof(names));
+    for (row = 0; row < 16; row++) {
+        const char *name = COM_Parse(&cursor);
+        itemDef_t *field = Menu_FindItemByName(menu, va("rendererValue%d", row));
+        if (!field) continue;
+        trap_Cvar_Set(va("ui_fnqlRendererName%d", row), name);
+        if (!Q_stricmpn(name, "r_", 2)) {
+            field->cvar = String_Alloc(name);
+            field->cursorPos = 0;
+            ((editFieldDef_t *)field->typeData)->paintOffset = 0;
+            field->window.flags |= WINDOW_VISIBLE;
+        } else {
+            field->cvar = NULL;
+            field->window.flags &= ~(WINDOW_VISIBLE | WINDOW_HASFOCUS);
+        }
+    }
+}
+
 qboolean UI_QLScript(const char *name) {
     static const struct { const char *script, *command, *suffix; } players[] = {
         {"kickPlayer", "callvote clientkick", ""}, {"tempbanPlayer", "tempban", ""},
@@ -148,12 +188,20 @@ qboolean UI_QLScript(const char *name) {
         {"clientFriendInvite", "clientfriendinvite", ""}
     };
     int i;
+    if (!Q_stricmp(name, "rendererFirst")) { UI_RendererSettingsPage(0); return qtrue; }
+    if (!Q_stricmp(name, "rendererNext") || !Q_stricmp(name, "rendererPrev")) {
+        UI_RendererSettingsPage((int)trap_Cvar_VariableValue("ui_fnqlRendererPage") +
+            (!Q_stricmp(name, "rendererNext") ? 1 : -1));
+        return qtrue;
+    }
+    if (!Q_stricmp(name, "afterlive_applyCharacter")) { UI_ApplyCharacter(); return qtrue; }
     /* Retail 0x1000c4ba selects the bot definition, including in team modes. */
     if (!Q_stricmp(name, "addBot")) {
         if (uiInfo.botIndex >= 0 && uiInfo.botIndex < UI_GetNumBots()) {
             const char *bot = UI_GetBotNameByNumber(uiInfo.botIndex);
             if (UI_CommandToken(bot) && uiInfo.skillIndex >= 0 && uiInfo.skillIndex < 5)
-                trap_Cmd_ExecuteText(EXEC_APPEND, va("addbot %s %d %s\n", bot,
+                trap_Cmd_ExecuteText(EXEC_APPEND, va("%saddbot %s %d %s\n",
+                    trap_Cvar_VariableValue("ui_afterliveActive") && !trap_Cvar_VariableValue("sv_running") ? "cmd " : "", bot,
                     uiInfo.skillIndex + 1, uiInfo.redBlue ? "Blue" : "Red"));
         }
         return qtrue;
@@ -186,9 +234,33 @@ qboolean UI_QLScript(const char *name) {
     if (!Q_stricmp(name, "voteMap")) {
         int index = UI_QLMapIndex(ui_mapIndex.integer);
         int mode = (int)trap_Cvar_VariableValue("ui_cvGameType");
+        const char *factory = mode >= 0 && mode < GT_MAX_GAME_TYPE ? modeTokens[mode] : "";
+        char mod[MAX_QPATH];
+        trap_Cvar_VariableStringBuffer("fs_game", mod, sizeof(mod));
+        if (!Q_stricmp(mod, "afterlive")) {
+            static const char *const factories[] = {
+                [GT_FFA] = "qcffa", [GT_TOURNAMENT] = "qcduel", [GT_TEAM] = "qctdm",
+                [GT_CLAN_ARENA] = "qcca", [GT_DOMINATION] = "qcdom", [GT_MAX_GAME_TYPE] = "qcwarpath"
+            };
+            if (mode == -1) {
+                char info[MAX_INFO_STRING];
+                int i;
+                trap_GetConfigString(CS_SERVERINFO, info, sizeof(info));
+                factory = "qcffa";
+                for (i = 0; i < ARRAY_LEN(factories); ++i) {
+                    if (factories[i] && !Q_stricmp(factories[i], Info_ValueForKey(info, "g_factory"))) {
+                        factory = ""; /* A map-only vote preserves the active factory and vote permissions. */
+                        break;
+                    }
+                }
+            } else {
+                if (mode < 0 || mode >= ARRAY_LEN(factories) || !factories[mode]) return qtrue;
+                factory = factories[mode];
+            }
+        }
         if (index >= 0 && index < uiInfo.mapCount && UI_CommandToken(uiInfo.mapList[index].mapLoadName))
             trap_Cmd_ExecuteText(EXEC_APPEND, va("callvote map %s %s\n", uiInfo.mapList[index].mapLoadName,
-                mode >= 0 && mode < GT_MAX_GAME_TYPE ? modeTokens[mode] : ""));
+                factory));
         return qtrue;
     }
     if (!Q_stricmp(name, "updateCallvoteMapPreview")) {
@@ -476,15 +548,13 @@ static void UI_QLServerSettings(rectDef_t *rect, float scale, vec4_t color, int 
     x = rect->x + 110 * ((count - 1) / 8);
     y = rect->y + 12 * (((count - 1) % 8) + (count - 1) / 8) + 6;
     for (i = 1; i <= 13; ++i) {
-        gitem_t *weapon;
         float ix, iy;
         if (!(weapons & (1u << (i - 1)))) continue;
         if (mode == GT_RACE && ((1u << (i - 1)) & 0xdc)) continue;
-        weapon = BG_FindItemForWeapon(i);
-        if (!weapon || !weapon->icon) continue;
+        if (!weaponIcons[i]) continue;
         ix = x + (icon % 8) * 12; iy = y + (icon / 8) * 12;
-        UI_DrawHandlePic(ix, iy, 8, 8, trap_R_RegisterShaderNoMip(weapon->icon));
-        UI_DrawHandlePic(ix + 6, iy + 4, 4, 4, trap_R_RegisterShaderNoMip("icons/modified.tga"));
+        UI_DrawHandlePic(ix, iy, 8, 8, weaponIcons[i]);
+        UI_DrawHandlePic(ix + 6, iy + 4, 4, 4, modifiedIcon);
         ++icon;
     }
 }
@@ -522,9 +592,8 @@ qboolean UI_QLOwnerDraw(int id, rectDef_t *rect, float scale, vec4_t color, int 
         /* Retail 0x100088bf: bit zero is gauntlet; 0x10008923 advances
          * horizontally by 1.5 times the menu-authored icon width. */
         for (i = 1; i < WP_NUM_WEAPONS; ++i) if (mask & (1u << (i - 1))) {
-            gitem_t *weapon = BG_FindItemForWeapon(i);
-            if (weapon && weapon->icon) {
-                UI_DrawHandlePic(x, y, rect->w, rect->h, trap_R_RegisterShaderNoMip(weapon->icon));
+            if (weaponIcons[i]) {
+                UI_DrawHandlePic(x, y, rect->w, rect->h, weaponIcons[i]);
                 x += rect->w * 1.5f;
             }
         }
@@ -534,17 +603,15 @@ qboolean UI_QLOwnerDraw(int id, rectDef_t *rect, float scale, vec4_t color, int 
             static const char *tokens[] = {"g", "mg", "sg", "gl", "rl", "lg", "rg", "pg", "bfg", "gh", "ng", "pl", "cg", "hmg"};
             char *cursor, *token;
             int weaponNum = WP_HEAVY_MACHINEGUN;
-            gitem_t *weapon;
             UI_SetTextFont(0);
             Text_Paint(x, y + (rect->h + Text_Height("+", scale, 0)) * .5f,
                 scale, color, "+", 0, 0, style);
             trap_Cvar_VariableStringBuffer("cg_weaponPrimaryQueued", text, sizeof(text));
             cursor = text; token = COM_Parse(&cursor);
             for (i = 0; i < ARRAY_LEN(tokens); ++i) if (!Q_stricmp(token, tokens[i])) { weaponNum = i + 1; break; }
-            weapon = BG_FindItemForWeapon(weaponNum);
-            if (weapon && weapon->icon) {
+            if (weaponIcons[weaponNum]) {
                 trap_R_SetColor(colorWhite);
-                UI_DrawHandlePic(x + rect->w, y, rect->w, rect->h, trap_R_RegisterShaderNoMip(weapon->icon));
+                UI_DrawHandlePic(x + rect->w, y, rect->w, rect->h, weaponIcons[weaponNum]);
                 trap_R_SetColor(NULL);
             }
         }

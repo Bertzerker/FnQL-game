@@ -326,12 +326,39 @@ def main() -> int:
                            "maximum": maximum, "flags": value})
     retail_cgame = [{key: row[key] for key in ("name", "default", "minimum", "maximum", "flags")}
                     for row in tables["cgameCvars"]]
-    if cgame_rows[:len(retail_cgame)] != retail_cgame:
-        for index, expected in enumerate(retail_cgame):
-            ours = cgame_rows[index] if index < len(cgame_rows) else None
-            if ours != expected:
-                failures.append(f"cgame cvar row {index}: ours {ours} != retail {expected}")
-                break
+    # AfterLive shifts the first-person model and exposes stencil shadows as
+    # mode 2. Pin both sides of each exception, keeping every retail flag.
+    overrides = {"cg_gunX": ("default", "0", "-6"), "cg_shadows": ("maximum", "1", "2")}
+    # These five client-only rows are registered immediately after the retail
+    # third-person controls. Check the precise insertion point and flags, or
+    # the last five retail UI rows would be mistaken for local extensions.
+    archive, cheat = flag_values["CVAR_ARCHIVE"], flag_values["CVAR_CHEAT"]
+    camera_rows = [
+        ("cg_gunScale", "66", "50", "130", archive),
+        ("cg_animCamera", "0", "0", "5", cheat),
+        ("cg_animCameraOffset", "128 0 8", "", "", cheat),
+        ("cg_animCameraWorld", "0", "0", "1", cheat),
+        ("cg_animCameraFocusZ", "5", "-32", "56", cheat),
+    ]
+    expected_cgame = []
+    for row in retail_cgame:
+        expected = row.copy()
+        if row["name"] in overrides:
+            field, original, replacement = overrides.pop(row["name"])
+            if row[field] != original:
+                failures.append(f"unexpected retail {row['name']} {field}: {row[field]} != {original}")
+            expected[field] = replacement
+        expected_cgame.append(expected)
+        if row["name"] == "cg_thirdPersonRange":
+            expected_cgame.extend({"name": name, "default": default, "minimum": lo, "maximum": hi, "flags": flags}
+                                  for name, default, lo, hi, flags in camera_rows)
+    if overrides or len(expected_cgame) != len(retail_cgame) + len(camera_rows):
+        failures.append("missing retail anchor for AfterLive cgame settings")
+    for index, expected in enumerate(expected_cgame):
+        ours = cgame_rows[index] if index < len(cgame_rows) else None
+        if ours != expected:
+            failures.append(f"cgame cvar row {index}: ours {ours} != expected {expected}")
+            break
     # what follows the retail rows is local to FnQL-game: a fixed list that
     # may shrink, and that never reaches a server or its browser entry
     cgame_locals = {
@@ -345,16 +372,45 @@ def main() -> int:
         "cg_abilityHud", "cg_abilityX", "cg_abilityY", "cg_abilityScale", "cg_abilityAlign",
         "cg_abilityAlpha",
         "cg_qcEnemyBright", "cg_qcTeamBright", "cg_testLocalCloak",
+        # Multi-layer crosshairs, outlines and split reactions (cg_crosshair.c)
+        "cg_crosshairOutline", "cg_crosshairOutlineThickness", "cg_crosshairAlpha", "cg_crosshairReact",
+        "cg_drawCrosshair2", "cg_crosshair2Size", "cg_crosshair2Color", "cg_crosshair2Brightness",
+        "cg_crosshair2Alpha", "cg_crosshair2Health", "cg_crosshair2X", "cg_crosshair2Y",
+        "cg_crosshair2Outline", "cg_crosshair2OutlineThickness", "cg_crosshair2React",
+        "cg_drawCrosshair3", "cg_crosshair3Size", "cg_crosshair3Color", "cg_crosshair3Brightness",
+        "cg_crosshair3Alpha", "cg_crosshair3Health", "cg_crosshair3X", "cg_crosshair3Y",
+        "cg_crosshair3Outline", "cg_crosshair3OutlineThickness", "cg_crosshair3React",
+        # 3D world simple item & flag scaling / 2D flag mode
+        "cg_simpleItemsScale", "cg_simpleFlags", "cg_flagScale",
     }
     cgame_locals.update(f"cg_{champion}Ragdoll" for champion in (
         "ranger", "visor", "strogg", "sorlag", "slash", "scalebearer", "nyx", "keel",
         "galena", "doomslayer", "deathknight", "clutch", "bj", "athena", "anarki", "eisen"))
+    # Modular Ranger parts, first-person body and developer eye controls.
+    # Require the settings once each, including their ranges and storage flags.
+    body_settings = {
+        "cg_afterliveRangerHelmet": ("0", "0", "1", archive),
+        "cg_afterliveRangerTorso": ("0", "0", "1", archive),
+        "cg_afterliveRangerLegs": ("0", "0", "1", archive),
+        "cg_afterliveRangerMotion": ("0", "0", "1", archive),
+        "cg_afterliveRangerAirDetail": ("0", "0", "1", archive),
+        "cg_afterliveEgoLegs": ("1", "0", "1", archive),
+        "cg_afterliveEgoCamera": ("1", "0", "1", archive),
+        "cg_animEyeOffset": ("0 0 0", "", "", cheat),
+        "cg_animEyeLookForward": ("24", "0", "24", cheat),
+    }
     wire_mask = flag_values["CVAR_USERINFO"] | flag_values["CVAR_SERVERINFO"] | flag_values["CVAR_SYSTEMINFO"]
-    for row in cgame_rows[len(retail_cgame):]:
-        if row["name"] not in cgame_locals:
+    for row in cgame_rows[len(expected_cgame):]:
+        if row["name"] in body_settings:
+            expected = body_settings.pop(row["name"])
+            if (row["default"], row["minimum"], row["maximum"], row["flags"]) != expected:
+                failures.append(f"unexpected AfterLive body control: {row} (expected {expected})")
+        elif row["name"] not in cgame_locals:
             failures.append(f"cgame cvar {row['name']} is not in retail's table nor in the local allowlist")
         if row["flags"] & wire_mask:
             failures.append(f"cgame cvar {row['name']} is local but would reach the server (flags {row['flags']:#x})")
+    if body_settings:
+        failures.append(f"missing AfterLive body controls: {sorted(body_settings)}")
 
     # the ui registers retail's cvar table row for row too (uix86 0x1002afd8):
     # names, defaults and flags decide what a fresh profile saves and how the
@@ -422,7 +478,8 @@ def main() -> int:
                 failures.append(f"ui binding row {index}: ours {ours} != retail {expected}")
                 break
     binding_extensions = [(command, -1) for command in
-                          ("+strafe", "+mlook", "+button4", "messagemode3", "messagemode4", "+afterliveability")]
+                          ("+strafe", "+mlook", "+button4", "messagemode3", "messagemode4")]
+    binding_extensions.append(("+afterliveability", ord("e")))  # AfterLive default special key
     if bindings[len(retail_bindings):] != binding_extensions:
         failures.append(f"ui binding extensions {bindings[len(retail_bindings):]} != {binding_extensions}")
 

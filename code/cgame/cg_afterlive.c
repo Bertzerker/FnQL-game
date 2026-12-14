@@ -61,7 +61,7 @@ static void AfterliveOrbFlight( const centity_t *cent ) {
 	int i;
 
 	AfterliveSprite( cgs.media.afterliveGlowShader, origin, 24 + 4 * pulse, orbColor );
-	AfterliveSprite( cgs.media.afterliveGlowShader, origin, 8 + 2 * pulse, core );
+	AfterliveSprite( cgs.media.afterliveGlowShader, origin, AFTERLIVE_ORB_CORE_RADIUS + 2 * pulse, core );
 	trap_R_AddLightToScene( origin, 90 + 12 * pulse, 0.22f, 0.48f, 1.0f );
 	for ( i = 0; i < 6; ++i ) {
 		const float angle = i * 2.4f + time * (i % 2 ? 2 : -2);
@@ -404,6 +404,19 @@ qboolean CG_AfterliveServerCommand( const char *cmd ) {
 
 	const qboolean barrier = !strcmp( cmd, "afterlive_barrier" );
 	const qboolean drill = !strcmp( cmd, "afterlive_drill" );
+	if (!strcmp(cmd,"afterlive_dodge_pose")) {
+		if ((CG_FnQLExtensions() & FNQL_EXT_AFTERLIVE) && trap_Argc()==4) {
+			long slot = strtol(CG_Argv(1),&end,10);
+			if (*end || slot<0 || slot>=MAX_CLIENTS) return qtrue;
+			timestamp = strtol(CG_Argv(2),&end,10);
+			if (*end || timestamp<0 || timestamp>INT_MAX-230) return qtrue;
+			long direction = strtol(CG_Argv(3),&end,10);
+			if (*end || direction<0 || direction>3) return qtrue;
+			cg.clutchDodge[slot].until = (int)timestamp+230;
+			cg.clutchDodge[slot].direction = (int)direction;
+		}
+		return qtrue;
+	}
 	const qboolean orbThrow = !strcmp(cmd,"afterlive_orb_throw");
     const qboolean orbStrike = !strcmp(cmd,"afterlive_orb_strike");
     const qboolean sightPose = !strcmp(cmd,"afterlive_sight_pose");
@@ -414,7 +427,8 @@ qboolean CG_AfterliveServerCommand( const char *cmd ) {
     const qboolean sentryPose = !strcmp(cmd,"afterlive_sentry_pose");
     const qboolean totemPose = !strcmp(cmd,"afterlive_totem_pose");
     const qboolean acidPose = !strcmp(cmd,"afterlive_acid_pose");
-    const qboolean rushPose = !strcmp(cmd,"afterlive_rush_pose");
+    const qboolean rushStrike = !strcmp(cmd,"afterlive_rush_strike");
+    const qboolean rushPose = rushStrike || !strcmp(cmd,"afterlive_rush_pose");
     const qboolean trail = !strcmp(cmd,"afterlive_trail_pose"), blast = !strcmp(cmd,"afterlive_trail_blast");
 	if ( !strcmp( cmd, "afterlive_grenade_model" ) ) {
 		if ( (CG_FnQLExtensions() & FNQL_EXT_AFTERLIVE) && trap_Argc() == 4 ) {
@@ -461,7 +475,12 @@ qboolean CG_AfterliveServerCommand( const char *cmd ) {
                     } else if (acidPose) {
                         if (timestamp<=INT_MAX-750) cg.acidPoseUntil[slot]=(int)timestamp+750;
                     } else if (rushPose) {
-                        if (timestamp<=INT_MAX-AFTERLIVE_RUSH_DURATION) cg.rushPoseUntil[slot]=(int)timestamp+AFTERLIVE_RUSH_DURATION;
+                        if (rushStrike) {
+                            if (timestamp < cg.rushPoseUntil[slot]) cg.rushStrikeAt[slot]=(int)timestamp;
+                        } else if (timestamp<=INT_MAX-AFTERLIVE_RUSH_DURATION) {
+                            cg.rushPoseUntil[slot]=(int)timestamp+AFTERLIVE_RUSH_DURATION;
+                            cg.rushStrikeAt[slot]=-1;
+                        }
                     } else if (sightPose) {
                         if (timestamp<=INT_MAX-800) cg.sightPoseUntil[slot]=(int)timestamp+800;
                     } else if (orbThrow || orbStrike) {
@@ -723,7 +742,7 @@ static qboolean SightContactOutlined( const vec3_t contact ) {
 }
 
 void CG_DrawAfterliveOverlay( void ) {
-    if (cg.afterlivePeekerNum && cgs.media.peekerOptic) {
+    if (cg.afterlivePeekerNum && !cg.peekerBodyView && cgs.media.peekerOptic) {
         const float span=2.f*cg.refdef.height;
         const float du=.5f*cg.refdef.width/span;
         trap_R_SetColor(NULL);

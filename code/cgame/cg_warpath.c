@@ -35,6 +35,7 @@ the demon show through walls; a status line names the point's state.
 
 static struct {
 	vec3_t		point[WP_MAX_POINTS], floor[WP_MAX_POINTS];
+	qboolean	portalAfter[WP_MAX_POINTS];
 	float		along[WP_MAX_POINTS + 1];
 	int			count, received, total;
 	float		length;
@@ -81,14 +82,15 @@ static void WP_Finish( void ) {
 	}
 	wp.along[0] = 0;
 	for ( i = 0; i < wp.count; ++i ) {
-		wp.along[i + 1] = wp.along[i] + Distance( wp.floor[i], wp.floor[( i + 1 ) % wp.count] );
+		wp.along[i + 1] = wp.along[i] + (wp.portalAfter[i] ? 0 : Distance( wp.floor[i], wp.floor[( i + 1 ) % wp.count] ));
 	}
 	wp.length = wp.along[wp.count];
 	wp.ready = wp.count >= 4 && wp.length > 1.0f;
 }
 
 qboolean CG_WarpathCommand( const char *cmd ) {
-	const qboolean path = !strcmp( cmd, "warpath_path" ), ents = !strcmp( cmd, "warpath_ents" );
+	const qboolean portals = !strcmp(cmd, "warpath_portalpath");
+	const qboolean path = portals || !strcmp( cmd, "warpath_path" ), ents = !strcmp( cmd, "warpath_ents" );
 	if ( !path && !ents && strcmp( cmd, "afterlive_demon" ) ) {
 		return qfalse;
 	}
@@ -97,7 +99,8 @@ qboolean CG_WarpathCommand( const char *cmd ) {
 	}
 	if ( path ) {
 		const int first = atoi( CG_Argv( 1 ) ), total = atoi( CG_Argv( 2 ) );
-		int i, n = ( trap_Argc() - 3 ) / 3;
+		const int stride = portals ? 4 : 3;
+		int i, n = ( trap_Argc() - 3 ) / stride;
 		if ( total < 0 || total > WP_MAX_POINTS || first < 0 ) return qtrue;
 		if ( first == 0 ) {		// a new loop, or the same after a restart
 			wp.ready = qfalse;
@@ -108,8 +111,9 @@ qboolean CG_WarpathCommand( const char *cmd ) {
 		for ( i = 0; i < n && first + i < total; ++i ) {
 			int axis;
 			for ( axis = 0; axis < 3; ++axis ) {
-				wp.point[first + i][axis] = (float)atof( CG_Argv( 3 + 3 * i + axis ) );
+				wp.point[first + i][axis] = (float)atof( CG_Argv( 3 + stride * i + axis ) );
 			}
+			wp.portalAfter[first+i] = portals && atoi(CG_Argv(3 + stride*i + 3));
 			++wp.received;
 		}
 		if ( wp.received >= wp.total && wp.total > 0 ) {
@@ -171,6 +175,7 @@ static float WP_Locate( const vec3_t origin ) {
 		const float *a = wp.point[i], *b = wp.point[( i + 1 ) % wp.count];
 		vec3_t ab, ap, closest;
 		float len2, f, d;
+		if ( wp.portalAfter[i] ) continue;
 		VectorSubtract( b, a, ab );
 		VectorSubtract( origin, a, ap );
 		len2 = DotProduct( ab, ab );

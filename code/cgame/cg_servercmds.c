@@ -511,6 +511,7 @@ static void CG_MapRestart( void ) {
 	CG_ResetAfterliveFlames();
 	CG_ResetAfterliveInject();
 	memset( cg.barrierUntil, 0, sizeof(cg.barrierUntil) );
+	memset( cg.clutchDodge, 0, sizeof(cg.clutchDodge) );
 	memset( cg.drillBeam, 0, sizeof(cg.drillBeam) );
 	memset( cg.drillUntil, 0, sizeof(cg.drillUntil) );
 	memset(cg.trailUntil,0,sizeof(cg.trailUntil));
@@ -523,6 +524,7 @@ static void CG_MapRestart( void ) {
 	memset( cg.totemPoseUntil, 0, sizeof(cg.totemPoseUntil) );
 	memset( cg.acidPoseUntil, 0, sizeof(cg.acidPoseUntil) );
 	memset( cg.rushPoseUntil, 0, sizeof(cg.rushPoseUntil) );
+	memset( cg.rushStrikeAt, -1, sizeof(cg.rushStrikeAt) );
 	memset( cg.sightPoseUntil, 0, sizeof(cg.sightPoseUntil) );
 	memset( cg.injectionPoseUntil, 0, sizeof(cg.injectionPoseUntil) );
 	memset( cg.orbPoseUntil, 0, sizeof(cg.orbPoseUntil) );

@@ -6,6 +6,7 @@
 	User interface building blocks and support functions.
 **********************************************************************/
 #include "ui_local.h"
+#include "ui_hud_editor.h"
 
 qboolean		m_entersound;		// after a frame, so caching won't disrupt the sound
 
@@ -367,7 +368,9 @@ qboolean UI_ConsoleCommand( int realTime ) {
         return qtrue;
     }
     if (!Q_stricmp(cmd, "ui_openmenu")) {
-        menuDef_t *menu = Menus_FindByName(UI_Argv(1));
+        menuDef_t *menu;
+        UI_LoadAfterliveInGame();
+        menu = Menus_FindByName(UI_Argv(1));
         if (!menu) Com_Printf("UI: unknown menu %s\n", UI_Argv(1));
         else {
             Menus_CloseAll();

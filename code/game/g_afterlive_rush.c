@@ -56,6 +56,9 @@ void G_AfterliveHeavyImpact( gentity_t *ent, gentity_t *target, const vec3_t vel
 	if ( speed < 400 || DotProduct( direction, separation ) <= 0 ) return;
 	damage = (int)Com_Clamp( 25, 100, 25 + (speed - 400) * 0.25f );
 	ent->client->afterliveImpactNext[slot] = level.time + 750;
+	if ( rushing ) {
+		G_FnQLExtBroadcast(FNQL_EXT_AFTERLIVE, va("afterlive_rush_strike %i %i",ent->s.number,level.time));
+	}
 	G_Damage( target, ent, ent, direction, target->r.currentOrigin, damage, 0, MOD_UNKNOWN );
 	G_LogPrintf( "AfterliveRush: %i impact %i %i\n", ent->s.number, slot, damage );
 }

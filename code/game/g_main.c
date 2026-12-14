@@ -68,7 +68,7 @@ vmMain is treated by the engine as a classic Quake III module.
 ================
 */
 intptr_t vmMain( int command, int arg0, int arg1, int arg2 ) {
-	intptr_t ret;
+	int ret;
 
 	switch ( command ) {
 	case GAME_INIT:

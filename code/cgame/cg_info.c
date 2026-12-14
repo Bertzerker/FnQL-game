@@ -166,6 +166,7 @@ void CG_LoadingClient( int clientNum ) {
 }
 
 const char *CG_LoadingGametypeName( int gametype ) {
+	if ( gametype == GT_DOMINATION && cgs.warpath ) return "Warpath";
 	if ( gametype < 0 || gametype >= (int)ARRAY_LEN( loadingGametypeNames ) ) {
 		return "Unknown Gametype";
 	}

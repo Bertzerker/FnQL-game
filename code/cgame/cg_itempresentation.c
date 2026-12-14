@@ -95,6 +95,27 @@ float CG_SimpleItemLift( const gitem_t *item, int bobMode, int heightOffset, int
 	return ( item && item->giType == IT_PERSISTANT_POWERUP ) ? 10.0f : (float)heightOffset;
 }
 
+float CG_SimpleItemEffectiveRadius( float baseRadius, float scale ) {
+	if ( !( baseRadius > 0.0f ) ) {
+		baseRadius = 15.0f;
+	}
+	return baseRadius * CG_ClampWorldIconScale( scale );
+}
+
+qboolean CG_SimpleItemShouldDrawSprite( const gitem_t *item, int simpleItems, int simpleFlags ) {
+	if ( !item ) {
+		return qfalse;
+	}
+	if ( item->giType == IT_TEAM ) {
+		if ( !simpleFlags ) {
+			return qfalse;
+		}
+		return ( item->giTag == PW_REDFLAG || item->giTag == PW_BLUEFLAG || item->giTag == PW_NEUTRALFLAG )
+			? qtrue : qfalse;
+	}
+	return simpleItems ? qtrue : qfalse;
+}
+
 /* Whether cg_flagStyle picks the row's fifth model for this item. */
 const char *CG_ItemFlagStyleModel( const gitem_t *item, int flagStyle ) {
 	if ( flagStyle != 2 || !item || item->giType != IT_TEAM ) {

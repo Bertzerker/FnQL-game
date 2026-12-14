@@ -51,6 +51,10 @@ void trap_Trace( trace_t *results, const vec3_t start, const vec3_t mins, const 
 		results->entityNum = ENTITYNUM_WORLD;
 	}
 }
+qboolean trap_EntityContact(const vec3_t mins, const vec3_t maxs, const gentity_t *e) {
+	int i;
+	for (i=0;i<3;i++) if (mins[i]>e->r.absmax[i] || maxs[i]<e->r.absmin[i]) return qfalse;
+	return qtrue; }
 int trap_AAS_Initialized( void ) { return 0; }
 int trap_AAS_PointAreaNum( vec3_t point ) { (void)point; return 0; }
 int trap_AAS_AreaReachability( int areanum ) { (void)areanum; return 0; }
@@ -58,8 +62,9 @@ int trap_AAS_AreaTravelTimeToGoalArea( int a, vec3_t o, int g, int t ) { (void)a
 int trap_AAS_PredictRoute( void *r, int a, vec3_t o, int g, int t, int m, int mt, int se, int sc, int st, int sa ) {
 	(void)r; (void)a; (void)o; (void)g; (void)t; (void)m; (void)mt; (void)se; (void)sc; (void)st; (void)sa; return 0;
 }
-int trap_FS_FOpenFile( const char *qpath, fileHandle_t *f, fsMode_t mode ) { (void)qpath; (void)mode; if ( f ) *f = 0; return -1; }
-void trap_FS_Read( void *buffer, int len, fileHandle_t f ) { (void)buffer; (void)len; (void)f; }
+static const char *testPath;
+int trap_FS_FOpenFile( const char *qpath, fileHandle_t *f, fsMode_t mode ) { (void)qpath; (void)mode; if ( f ) *f = testPath ? 1 : 0; return testPath ? (int)strlen(testPath) : -1; }
+void trap_FS_Read( void *buffer, int len, fileHandle_t f ) { (void)f; memcpy(buffer,testPath,len); }
 void trap_FS_Write( const void *buffer, int len, fileHandle_t f ) { (void)buffer; (void)len; (void)f; }
 void trap_FS_FCloseFile( fileHandle_t f ) { (void)f; }
 int trap_Cvar_VariableIntegerValue( const char *name ) { (void)name; return 0; }
@@ -114,6 +119,49 @@ static gentity_t *Player( int n, int team, const vec3_t origin ) {
 	VectorCopy( origin, clients[n].ps.origin );
 	VectorCopy( origin, e->r.currentOrigin );
 	return e;
+}
+
+static void TestPortalLap( void ) {
+	gentity_t *trigger, *dest, *rune;
+	int i, firstJump[2] = {-1,-1}, jumps[2] = {0,0};
+	memset(g_entities,0,sizeof(g_entities));
+	nextEntity=level.num_entities=MAX_CLIENTS;
+	trigger=G_Spawn(); trigger->s.eType=ET_TELEPORT_TRIGGER; trigger->target="exit";
+	VectorSet(trigger->r.absmin,190,-10,0); VectorSet(trigger->r.absmax,210,10,64);
+	dest=G_Spawn(); dest->targetname="exit"; VectorSet(dest->s.origin,1000,0,24);
+	testPath="0 0 24  200 0 24  1000 0 24  1000 400 24  0 400 24";
+	G_InitWarpath();
+	rune=&g_entities[nextEntity-1]; CHECK(!strcmp(rune->classname,"warpath_rune"));
+	Frame(25);
+	for (i=1;i<=4000;i++) {
+		gentity_t *objects[2]={spawnedPoint,rune};
+		vec3_t before[2]; int flags[2], j;
+		for(j=0;j<2;j++){VectorCopy(objects[j]->r.currentOrigin,before[j]);flags[j]=objects[j]->s.eFlags;}
+		Frame(25);
+		for(j=0;j<2;j++){
+			const float step=Distance(before[j],objects[j]->r.currentOrigin);
+			if(step>5){
+				CHECK(fabsf(step-800)<2 && fabsf(before[j][0]-200)<1 && fabsf(objects[j]->r.currentOrigin[0]-1000)<1);
+				CHECK((flags[j]^objects[j]->s.eFlags)&EF_TELEPORT_BIT);
+				if ( j == 0 ) {
+					const vec3_t approach = {180,0,24}, destination = {1000,0,24};
+					vec3_t entry;
+					CHECK(G_WarpathEscortEntry(spawnedPoint, before[j], approach, entry));
+					CHECK(entry[0]==200 && entry[1]==0 && entry[2]==24);
+					CHECK(!G_WarpathEscortEntry(spawnedPoint, before[j], destination, entry));
+					CHECK(!G_WarpathEscortEntry(spawnedPoint, destination, approach, entry));
+					CHECK(!G_WarpathEscortEntry(rune, before[j], approach, entry));
+				}
+				firstJump[j]=i; ++jumps[j];
+			} else CHECK(!((flags[j]^objects[j]->s.eFlags)&EF_TELEPORT_BIT));
+		}
+	}
+	CHECK(jumps[0]==1 && jumps[1]==1 && abs(abs(firstJump[0]-firstJump[1])-2000)<=1);
+	{
+		const vec3_t approach = {180,0,24};
+		CHECK(!G_WarpathEscortEntry(spawnedPoint, approach, approach, NULL));
+	}
+	testPath=NULL;
 }
 
 int main( void ) {
@@ -210,6 +258,7 @@ int main( void ) {
 	for ( i = 0; i < 31 * 20; ++i ) Frame( 50 );
 	CHECK( !( rune->r.svFlags & SVF_NOCLIENT ) && rune->s.time2 == 0 );
 
+	TestPortalLap();
 	printf( "Warpath: anchor loop, lap speed, rune opposite, demon, drop lock and kill points OK\n" );
 	return 0;
 }

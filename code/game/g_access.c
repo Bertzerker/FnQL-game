@@ -82,31 +82,29 @@ void G_RemoveAccess( unsigned long long id ) {
 	accessDirty = qtrue;
 }
 
+qboolean G_VerifiedSteamPlayer( int clientNum ) {
+	char verified[8];
+	unsigned long long id = trap_GetSteamId64(clientNum);
+	/* Individual public Steam account, desktop instance. The host must also
+	 * confirm the session, since offline connections can carry a claimed ID. */
+	return (id >> 32) == 0x01100001ULL && (unsigned int)id != 0 &&
+		trap_GetValue(verified, sizeof(verified), va("VerifiedSteamClient_FnQL:%d", clientNum)) &&
+		!strcmp(verified, "1");
+}
+
 int G_ClientPrivilege( int clientNum ) {
 	char info[MAX_INFO_STRING];
 	unsigned long long id;
 	int at;
 	if ( clientNum < 0 || clientNum >= level.maxclients ) return 0;
 	trap_GetUserinfo( clientNum, info, sizeof(info) );
-	if ( !strcmp( Info_ValueForKey( info, "ip" ), "localhost" ) ) return 3;
+	if ( !strcmp( Info_ValueForKey( info, "ip" ), "localhost" ) &&
+		!(g_afterliveClasses.integer && trap_Cvar_VariableIntegerValue("dedicated")) ) return 3;
 	id = trap_GetSteamId64( clientNum );
 	at = AccessPosition( id );
+	if (at < accessCount && accessEntries[at].id == id && accessEntries[at].privilege > 0 &&
+		g_afterliveClasses.integer && !G_VerifiedSteamPlayer(clientNum)) return 0;
 	return at < accessCount && accessEntries[at].id == id ? accessEntries[at].privilege : 0;
-}
-
-qboolean G_CanAddBot( int clientNum ) {
-	char verified[8];
-	unsigned long long id;
-	int at;
-	if ( clientNum < 0 || clientNum >= level.maxclients ) return qfalse;
-	if ( !trap_Cvar_VariableIntegerValue( "dedicated" ) && G_ClientPrivilege( clientNum ) == 3 ) return qtrue;
-
-	id = trap_GetSteamId64( clientNum );
-	if ( ( id >> 32 ) != 0x01100001ULL || !(unsigned int)id ) return qfalse;
-	at = AccessPosition( id );
-	if ( at >= accessCount || accessEntries[at].id != id || accessEntries[at].privilege < 2 ) return qfalse;
-	return trap_GetValue( verified, sizeof( verified ), va( "VerifiedSteamClient_FnQL:%d", clientNum ) ) &&
-		!strcmp( verified, "1" );
 }
 
 void G_LoadAccess( void ) {

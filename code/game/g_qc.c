@@ -233,9 +233,19 @@ void G_QCSpawnChampion( gentity_t *ent, const char *userinfo ) {
 }
 
 /* ClientUserinfoChanged: in QC modes the champion of this life is shown. */
-void G_QCDisplayModel( const gclient_t *client, char *model, int modelSize, char *headModel, int headSize ) {
+void G_QCDisplayModel( gclient_t *client, char *model, int modelSize, char *headModel, int headSize ) {
+	const qcChampion_t *champion;
+	const char *skin;
 	if ( !g_qcMode.integer || !client->pers.qcModel[0] || client->sess.sessionTeam == TEAM_SPECTATOR ) {
 		return;
+	}
+	/* A match lock applies to the champion's abilities, not its outfit. */
+	champion = ChampionFor(client->pers.qcChampion);
+	if ( champion && G_QCClassForModel(model) == champion->id ) {
+		skin = strchr(model, '/');
+		if (!skin || ValidSkin(skin + 1))
+			Com_sprintf(client->pers.qcModel, sizeof(client->pers.qcModel), "%s/%s",
+				champion->qc, skin ? skin + 1 : "default");
 	}
 	Q_strncpyz( model, client->pers.qcModel, modelSize );
 	Q_strncpyz( headModel, client->pers.qcModel, headSize );

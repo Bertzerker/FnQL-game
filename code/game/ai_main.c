@@ -934,6 +934,7 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 		if (bs->lastucmd.buttons & BUTTON_ATTACK) bi.actionflags &= ~(ACTION_RESPAWN|ACTION_ATTACK);
 	}
 	//convert the bot input to a usercmd
+	BotGuardMovement(bs, &bi);
 	BotInputToUserCommand(&bi, &bs->lastucmd, bs->cur_ps.delta_angles, time);
 	//subtract the delta angles
 	for (j = 0; j < 3; j++) {
@@ -1386,7 +1387,22 @@ int BotAILoadMap( int restart ) {
 	Q_strncpyz( mapname, Info_ValueForKey( serverinfo, "mapname" ), sizeof( mapname ) );
 
 	if ( !restart ) {
-		trap_BotLibLoadMap( mapname );
+		int loaded = qfalse;
+		// Warpath shares Domination's brush layout. Some maps close different
+		// passages in Duel, the layout used by their original navigation mesh.
+		if ( g_gametype.integer == GT_DOMINATION && strlen( mapname ) + sizeof( "maps/_dom.aas" ) <= MAX_QPATH ) {
+			char variant[MAX_QPATH];
+			fileHandle_t file = 0;
+			Com_sprintf( variant, sizeof( variant ), "%s_dom", mapname );
+			trap_FS_FOpenFile( va( "maps/%s.aas", variant ), &file, FS_READ );
+			if ( file ) {
+				trap_FS_FCloseFile( file );
+				loaded = ( trap_BotLibLoadMap( variant ) == BLERR_NOERROR );
+			}
+		}
+		if ( !loaded ) {
+			trap_BotLibLoadMap( mapname );
+		}
 	}
 
 	for ( i = 0; i < level.maxclients; i++ ) {
@@ -1479,6 +1495,11 @@ int BotAIStartFrame(int time) {
 	}
 
 	if (bot_pause.integer) {
+		// Pausing movement must not skip the map's navigation setup. The
+		// server reconnects existing bots after the initial settling frames.
+		if (!trap_AAS_Initialized()) {
+			trap_BotLibStartFrame((float) time / 1000);
+		}
 		// execute bot user commands every frame
 		for( i = 0; i < level.maxclients; i++ ) {
 			if( !botstates[i] || !botstates[i]->inuse ) {
@@ -1633,6 +1654,7 @@ int BotAIStartFrame(int time) {
 	floattime = trap_AAS_Time();
 
 	// execute scheduled bot AI
+	BotUpdateDominationPost();
 	for( i = 0; i < level.maxclients; i++ ) {
 		if( !botstates[i] || !botstates[i]->inuse ) {
 			continue;

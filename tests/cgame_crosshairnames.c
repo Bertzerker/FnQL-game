@@ -18,6 +18,15 @@ or (at your option) any later version.
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 cg_t cg;
 cgs_t cgs;
+centity_t cg_entities[MAX_GENTITIES];
+static qboolean blocked;
+void CG_Trace(trace_t *hit, const vec3_t start, const vec3_t mins, const vec3_t maxs,
+              const vec3_t end, int skip, int mask) {
+    CHECK(start == cg.refdef.vieworg && end == cg_entities[3].lerpOrigin);
+    CHECK(skip == cg.snap->ps.clientNum && mask == MASK_SOLID);
+    memset(hit, 0, sizeof(*hit));
+    hit->fraction = blocked ? 0.5f : 1.0f;
+}
 vmCvar_t cg_teammateNames, cg_teammateCrosshairNames, cg_teammateCrosshairNamesOpacity;
 vmCvar_t cg_enemyCrosshairNames, cg_enemyCrosshairNamesOpacity;
 vmCvar_t cg_drawCrosshairTeamHealth, cg_drawCrosshairTeamHealthSize;
@@ -63,6 +72,15 @@ int main(void) {
     cg_enemyCrosshairNames.integer = 1;
     /* Individual modes treat everyone as an enemy, even the same team field. */
     cgs.gametype = GT_FFA; cgs.clientinfo[3].team = TEAM_RED; CHECK(Draw() == 1 && painted[0].color[3] == .8f * .75f);
+    cgs.qcActive = qtrue;
+    cg_entities[3].currentValid = qtrue;
+    cg_entities[3].currentState.eType = ET_PLAYER;
+    cg.time = 1150; cg.crosshairClientTime = 1000;
+    CHECK(Draw() == 1);
+    blocked = qtrue; CHECK(Draw() == 0);
+    blocked = qfalse; CHECK(Draw() == 1);
+    cg_entities[3].currentValid = qfalse; CHECK(Draw() == 0);
+    cgs.qcActive = qfalse;
 
     /* Teammates: only with cg_teammateCrosshairNames and without cg_teammateNames. */
     cgs.gametype = GT_CTF; CHECK(Draw() == 0);

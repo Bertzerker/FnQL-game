@@ -23,7 +23,7 @@ static const char *titles = "\\map_0\\campgrounds\\title_0\\Campgrounds\\gt_0\\C
 static const char *votes = "\\0\\3\\1\\0";
 static int font = -1;
 static char painted[128], registered[128];
-static float paintX, paintY, picW;
+static float paintX, paintY, paintScale, picW;
 
 void QDECL Com_Printf(const char *fmt, ...) { (void)fmt; }
 void QDECL Com_Error(int code, const char *fmt, ...) { (void)code; (void)fmt; abort(); }
@@ -32,11 +32,11 @@ const char *CG_ConfigString(int index) {
 }
 void CG_SetTextFont(int value) { font = value; }
 int CG_Text_WidthInFont(const char *text, int f, float scale, int limit) {
-    CHECK(f == 0 && !limit); (void)scale; return (int)strlen(text) * 10;
+    CHECK(f == 0 && !limit); return (int)(strlen(text) * 50 * scale);
 }
 int CG_Text_Width(const char *text, float scale, int limit) { (void)scale; (void)limit; return (int)strlen(text) * 4; }
 void CG_Text_Paint(float x, float y, float scale, vec4_t color, const char *text, float adjust, int limit, int style) {
-    (void)scale; (void)color; (void)adjust; (void)limit; (void)style;
+    paintScale = scale; (void)color; (void)adjust; (void)limit; (void)style;
     paintX = x; paintY = y; snprintf(painted, sizeof(painted), "%s", text);
 }
 qhandle_t trap_R_RegisterShaderNoMip(const char *name) { snprintf(registered, sizeof(registered), "%s", name); return 7; }
@@ -56,6 +56,17 @@ int main(void) {
     Draw(CG_VOTEGAMETYPE3, ITEM_ALIGN_CENTER); CHECK(!painted[0] && paintX == 100);
     Draw(CG_VOTEMAP1, ITEM_ALIGN_CENTER); CHECK(!strcmp(painted, "campgrounds") && paintX == 100 - 55 && paintY == 50);
     Draw(CG_VOTENAME2, ITEM_ALIGN_LEFT); CHECK(!strcmp(painted, "Sorrow"));
+    titles = "\\gt_0\\Quake Champions Deathmatch\\gt_1\\Quake Champions Duel"
+             "\\gt_2\\A long custom factory name\\title_2\\Awoken (Quake Champions)";
+    Draw(CG_VOTEGAMETYPE1, ITEM_ALIGN_RIGHT);
+    CHECK(!strcmp(painted, "QC FFA") && paintScale == .2f);
+    Draw(CG_VOTEGAMETYPE2, ITEM_ALIGN_RIGHT);
+    CHECK(!strcmp(painted, "QC Duel") && paintScale == .2f);
+    Draw(CG_VOTEGAMETYPE3, ITEM_ALIGN_RIGHT);
+    CHECK(!strcmp(painted, "A long custom factory name") && paintX >= 100 - 120);
+    Draw(CG_VOTENAME3, ITEM_ALIGN_LEFT);
+    CHECK(!strcmp(painted, "Awoken (Quake Champions)") && CG_Text_WidthInFont(painted, 0, paintScale, 0) <= 120);
+    titles = "\\map_0\\campgrounds";
     /* Shots: the map's preview, else the default preview. */
     Draw(CG_VOTESHOT1, 0); CHECK(!strcmp(registered, "levelshots/preview/campgrounds") && picW == 120);
     Draw(CG_VOTESHOT2, 0); CHECK(!strcmp(registered, "levelshots/preview/default"));

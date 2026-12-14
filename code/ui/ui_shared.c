@@ -2343,7 +2343,10 @@ static void Item_SetSliderValue(itemDef_t *item, float value, qboolean drag) {
     char text[64];
     if (!limits || !item->cvar) return;
     value = Com_Clamp(limits->minVal, limits->maxVal, value);
-    if (!drag || (!item->integerCvar && item->precision <= 0)) snprintf(text, sizeof(text), "%f", (double)value);
+    if (item->sliderStep > 0) {
+        value = limits->minVal + roundf((value - limits->minVal) / item->sliderStep) * item->sliderStep;
+        snprintf(text, sizeof(text), "%.*f", item->precision, (double)Com_Clamp(limits->minVal, limits->maxVal, value));
+    } else if (!drag || (!item->integerCvar && item->precision <= 0)) snprintf(text, sizeof(text), "%f", (double)value);
     else if (item->integerCvar) snprintf(text, sizeof(text), "%d", (int)ceil((double)value));
     else snprintf(text, sizeof(text), "%.*f", item->precision, (double)value);
     DC->setCVar(item->cvar, text);
@@ -3346,7 +3349,7 @@ static bind_t g_bindings[] =
 	{"+button4", -1, -1, -1, -1},
 	{"messagemode3", -1, -1, -1, -1},
 	{"messagemode4", -1, -1, -1, -1},
-	{"+afterliveability", -1, -1, -1, -1},
+	{"+afterliveability", 'e', -1, -1, -1},
 };
 
 typedef char bindKeyCheck[(K_MOUSE1 == 178 && K_F3 == 147 && K_KP_INS == 170 && K_KP_HOME == 160 && K_UPARROW == 132) ? 1 : -1];
@@ -5322,6 +5325,10 @@ static qboolean ItemParse_cvarGateSlot(itemDef_t *item, int handle, int slot, in
 qboolean ItemParse_cvarTest2(itemDef_t *item, int handle) { return ItemParse_cvarTestSlot(item, handle, 2); }
 static qboolean ItemParse_cvarTest3(itemDef_t *item, int handle) { return ItemParse_cvarTestSlot(item, handle, 3); }
 static qboolean ItemParse_cvarTest4(itemDef_t *item, int handle) { return ItemParse_cvarTestSlot(item, handle, 4); }
+static qboolean ItemParse_sliderStep(itemDef_t *item, int handle) {
+    return PC_Float_Parse(handle, &item->sliderStep) && item->sliderStep > 0;
+}
+
 qboolean ItemParse_precision(itemDef_t *item, int handle) {
     int value;
     if (!PC_Int_Parse(handle, &value)) return qfalse;
@@ -5389,6 +5396,7 @@ keywordHash_t itemParseKeywords[] = {
     {"widescreen", ItemParse_widescreen, NULL},
     {"cvarTest2", ItemParse_cvarTest2, NULL},
     {"precision", ItemParse_precision, NULL},
+    {"sliderStep", ItemParse_sliderStep, NULL},
     {"cvarInt", ItemParse_cvarInt, NULL},
     {"showCvar2", ItemParse_showCvar2, NULL},
     {"hideCvar2", ItemParse_hideCvar2, NULL},

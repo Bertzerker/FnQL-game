@@ -115,7 +115,7 @@ void G_AfterliveInjectCommand( gentity_t *ent, qboolean statusOnly ) {
 		}
 		ent->s.health = client->ps.stats[STAT_HEALTH] = ent->health;
 	}
-	G_AfterliveExtinguish( ent );
+	G_AfterliveCleanse( ent );
 
 	client->afterliveInjectUntil = level.time + INJECT_BOOST_TIME;
 	G_QCAbilitySound(ent, "anarki/cast");

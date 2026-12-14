@@ -39,5 +39,8 @@ int AINode_Battle_NBG(bot_state_t *bs);
 int AINode_InstaGib(bot_state_t *bs);
 
 void BotResetNodeSwitches(void);
+const gentity_t *BotContestedDefensePoint(bot_state_t *bs);
+void BotUpdateDominationPost(void);
+void BotGuardMovement(bot_state_t *bs, bot_input_t *input);
 void BotDumpNodeSwitches(bot_state_t *bs);
 

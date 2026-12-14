@@ -25,7 +25,7 @@ static gentity_t temp;
 const afterliveClass_t *G_AfterliveClass( const gentity_t *ent ) {
 	return ent == &g_entities[0] ? &anarki : NULL;
 }
-void G_AfterliveExtinguish( gentity_t *ent ) { ++extinguished; }
+void G_AfterliveCleanse( gentity_t *ent ) { ++extinguished; }
 void trap_SendServerCommand( int slot, const char *message ) { }
 void QDECL G_LogPrintf( const char *fmt, ... ) { }
 char *QDECL va( const char *fmt, ... ) {

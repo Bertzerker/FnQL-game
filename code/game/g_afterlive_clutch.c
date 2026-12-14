@@ -133,6 +133,7 @@ void G_ClutchMove( gentity_t *ent, usercmd_t *cmd ) {
 			cl->dodgeReady = level.time + DODGE_DURATION;
 			if ( !cl->dodgeSpent ) cl->dodgeNextCharge = level.time + DODGE_RECHARGE;
 			++cl->dodgeSpent;
+			G_FnQLExtBroadcast(FNQL_EXT_AFTERLIVE, va("afterlive_dodge_pose %i %i %i",ent->s.number,level.time,i));
 			G_QCAbilitySound(ent, "clutch/dodge");
 			G_LogPrintf( "AfterliveClutch: %i dodge direction %i charges %i\n", ent->s.number,
 				i, AFTERLIVE_DASH_CAPACITY - cl->dodgeSpent );

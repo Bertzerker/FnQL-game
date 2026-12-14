@@ -45,6 +45,7 @@ const char *CG_MatchStateText(void) {
 const char *CG_GametypeTag(int gametype) {
     static const char *const tags[] = { "FFA", "DUEL", "RACE", "TDM", "CA", "CTF", "1F", "OB",
                                         "HAR", "FT", "DOM", "AD", "RR" };
+    if ( gametype == GT_DOMINATION && cgs.warpath ) return "Warpath";
     return gametype >= 0 && gametype < (int)ARRAY_LEN(tags) ? tags[gametype] : "ERR";
 }
 

@@ -79,6 +79,18 @@ int main(void) {
     CHECK(!strcmp(CG_ItemFlagStyleModel(&redFlag, 2), "b.md3"));
     CHECK(!CG_ItemFlagStyleModel(&quad, 2) && !CG_ItemFlagStyleModel(NULL, 2));
 
+    /* Simple item & flag scaling / 2D flag sprite selection. */
+    CHECK(NEAR(CG_ClampWorldIconScale(0.0f), 1.0f));
+    CHECK(NEAR(CG_ClampWorldIconScale(-2.0f), 1.0f));
+    CHECK(NEAR(CG_ClampWorldIconScale(0.1f), 0.25f));
+    CHECK(NEAR(CG_ClampWorldIconScale(10.0f), 4.0f));
+    CHECK(NEAR(CG_ClampWorldIconScale(1.75f), 1.75f));
+    CHECK(NEAR(CG_SimpleItemEffectiveRadius(15.0f, 2.0f), 30.0f));
+    CHECK(NEAR(CG_SimpleItemEffectiveRadius(0.0f, 0.5f), 7.5f));
+    CHECK(CG_SimpleItemShouldDrawSprite(&health, 1, 0) && !CG_SimpleItemShouldDrawSprite(&health, 0, 1));
+    CHECK(!CG_SimpleItemShouldDrawSprite(&redFlag, 1, 0) && CG_SimpleItemShouldDrawSprite(&redFlag, 0, 1));
+    CHECK(!CG_SimpleItemShouldDrawSprite(NULL, 1, 1));
+
     puts("cgame item presentation OK");
     return 0;
 }

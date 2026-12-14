@@ -71,13 +71,13 @@ void G_RunAfterliveOrb( gentity_t *orb ) {
 	if ( orb->s.pos.trType == TR_STATIONARY ) return;
 
 	BG_EvaluateTrajectory( &orb->s.pos, level.time, desired );
-	// Sweep the player's hull, so an orb at a wall remains a usable destination.
 	OrbTrace( &hit, orb, orb->r.currentOrigin, orb->r.mins, orb->r.maxs, desired );
 	if ( hit.allsolid || hit.startsolid || ( hit.fraction < 1 && ( hit.surfaceFlags & SURF_NOIMPACT ) ) ) {
 		G_FreeAfterliveOrb( orb );
 		return;
 	}
 	if ( hit.fraction < 1 ) {
+		VectorCopy( hit.plane.normal, orb->movedir );
 		VectorMA( hit.endpos, 0.25f, hit.plane.normal, desired );
 		G_SetOrigin( orb, desired );
 		orb->s.loopSound = 0;
@@ -103,12 +103,12 @@ static void LaunchOrb( gentity_t *owner ) {
 	orb->s.otherEntityNum = owner->s.number;
 	orb->think = G_FreeAfterliveOrb;
 	orb->nextthink = level.time + ORB_LIFETIME;
-	VectorCopy( owner->r.mins, orb->r.mins );
-	VectorCopy( owner->r.maxs, orb->r.maxs );
-	// Give the teleport hull ground clearance at release, limited by headroom.
+	VectorSet( orb->r.mins, -AFTERLIVE_ORB_CORE_RADIUS, -AFTERLIVE_ORB_CORE_RADIUS, -AFTERLIVE_ORB_CORE_RADIUS );
+	VectorSet( orb->r.maxs, AFTERLIVE_ORB_CORE_RADIUS, AFTERLIVE_ORB_CORE_RADIUS, AFTERLIVE_ORB_CORE_RADIUS );
+	// Keep the initial teleport destination usable even under a low ceiling.
 	VectorCopy( owner->client->ps.origin, release );
 	release[2] += ORB_RELEASE_LIFT;
-	OrbTrace( &lift, orb, owner->client->ps.origin, orb->r.mins, orb->r.maxs, release );
+	OrbTrace( &lift, orb, owner->client->ps.origin, owner->r.mins, owner->r.maxs, release );
 	G_SetOrigin( orb, lift.startsolid || lift.allsolid ? owner->client->ps.origin : lift.endpos );
 	orb->s.pos.trType = TR_LINEAR;
 	orb->s.pos.trTime = level.time;
@@ -124,12 +124,34 @@ static void LaunchOrb( gentity_t *owner ) {
 		orb->r.currentOrigin[0], orb->r.currentOrigin[1], orb->r.currentOrigin[2] );
 }
 
+static qboolean OrbTeleportDestination( const gentity_t *orb, const gentity_t *player, vec3_t destination ) {
+	trace_t hit;
+	float offset = 0;
+	int i;
+
+	VectorCopy( orb->r.currentOrigin, destination );
+	OrbTrace( &hit, orb, destination, player->r.mins, player->r.maxs, destination );
+	if ( !hit.startsolid && !hit.allsolid ) return qtrue;
+	if ( orb->s.pos.trType != TR_STATIONARY ) return qfalse;
+
+	// Move away from the contact plane by the difference in hull support distances.
+	for ( i = 0; i < 3; ++i ) {
+		const float n = orb->movedir[i];
+		offset += n * ( n > 0 ? orb->r.mins[i] - player->r.mins[i] : orb->r.maxs[i] - player->r.maxs[i] );
+	}
+	if ( offset <= 0 ) return qfalse;
+	VectorMA( orb->r.currentOrigin, offset, orb->movedir, destination );
+	OrbTrace( &hit, orb, orb->r.currentOrigin, orb->r.mins, orb->r.maxs, destination );
+	if ( hit.startsolid || hit.allsolid || hit.fraction < 1 ) return qfalse;
+	OrbTrace( &hit, orb, destination, player->r.mins, player->r.maxs, destination );
+	return !hit.startsolid && !hit.allsolid;
+}
+
 void G_AfterliveAbilityCommand( gentity_t *ent, qboolean statusOnly ) {
 	gclient_t *client = ent->client;
 	gentity_t *orb = client->afterliveOrb;
 	const int remaining = client->afterliveAbilityReadyTime - level.time;
 	vec3_t destination;
-	trace_t clearance;
 
 	if ( !OrbAvailableTo( ent ) || level.timeoutStartTime ) {
 		trap_SendServerCommand( ent->s.number, "print \"Ability unavailable.\\n\"" );
@@ -155,14 +177,10 @@ void G_AfterliveAbilityCommand( gentity_t *ent, qboolean statusOnly ) {
 		return;
 	}
 
-	// A door, another player or a change in stance may now block the target.
-	OrbTrace( &clearance, orb, orb->r.currentOrigin, ent->r.mins, ent->r.maxs,
-		orb->r.currentOrigin );
-	if ( clearance.allsolid || clearance.startsolid ) {
+	if ( !OrbTeleportDestination( orb, ent, destination ) ) {
 		trap_SendServerCommand( ent->s.number, "print \"Orb destination blocked.\\n\"" );
 		return;
 	}
-	VectorCopy( orb->r.currentOrigin, destination );
 	destination[2] -= 1.0f; // TeleportPlayer adds one unit to the supplied z.
 	OrbBurst( orb );
 	G_FreeAfterliveOrb( orb );

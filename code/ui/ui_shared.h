@@ -233,6 +233,7 @@ typedef struct itemDef_s {
   int extraCvarFlags[ITEM_EXTRA_CVAR_SLOTS];
   qhandle_t outlineImage;        // retail outlineimage: selected list row art
   int precision;
+  float sliderStep;
   qboolean integerCvar;
   const char *cvarTest;          // associated cvar for enable actions
 	const char *enableCvar;			   // enable, disable, show, or hide based on value, this can contain a list

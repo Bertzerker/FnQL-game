@@ -21,7 +21,7 @@ or (at your option) any later version.
 cg_t cg;
 cgs_t cgs;
 vmCvar_t cg_poiMaxWidth, cg_poiMinWidth, cg_teammatePOIsMaxWidth, cg_teammatePOIsMinWidth, cg_flagPOIs, cg_drawDeadFriendTime;
-vmCvar_t cg_gametype;
+vmCvar_t cg_gametype, cg_flagScale;
 static int pregameTurn, pregameState;
 int CG_PregameTurn(void) { return pregameTurn; }
 int CG_PregameState(void) { return pregameState; }

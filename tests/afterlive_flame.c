@@ -206,9 +206,12 @@ int main( void ) {
 	VectorSet( victim->client->ps.origin, 60.0f + 900.0f * 0.025f * 1, 0, 0 );
 	events = 0;
 	G_AfterliveFlameCommand( dk, qfalse );
+	RunFrames( 100 );
+	CHECK( CountLive( dk, G_ExpireAfterliveFlame ) == 3 && events == 0 );
+	RunFrames( 25 );
 	CHECK( CountLive( dk, G_ExpireAfterliveFlame ) == 0 && events == 1 );
 
-	// Splash: 10..25 by distance, everyone caught burns.
+	// The wall splash deals instant damage. Only contact with the trail ignites.
 	Reset();
 	VectorSet( dk->client->ps.origin, 0, 0, 0 );
 	wall = qtrue;
@@ -217,16 +220,18 @@ int main( void ) {
 	G_AfterliveFlameCommand( dk, qfalse );
 	RunFrames( 600 );
 	CHECK( victim->health < 100 && victim->health >= 100 - 3 * 25 );
-	CHECK( victim->client->afterliveBurnUntil > level.time && broadcasts > 0 && lastBurnUntil == victim->client->afterliveBurnUntil );
+	CHECK( !victim->client->afterliveBurnUntil );
 	// Tempered Steel: the Death Knight gained armor from the fire damage.
 	CHECK( dk->client->ps.stats[STAT_ARMOR] > 0 );
 
-	// Burn: 9 per second for five seconds, then it ends and clients hear so.
+	// A single ignition ticks ten times, including at the expiry deadline.
 	{
-		const int health = victim->health;
+		VectorSet( victim->client->ps.origin, 2000, 0, 0 );
+		const int health = victim->health = 150;
+		G_AfterliveCharring( victim, dk, MOD_GAUNTLET );
 		victim->client->ps.stats[STAT_ARMOR] = 0;
-		RunFrames( 5200 );
-		CHECK( health - victim->health == 45 );
+		RunFrames( 10025 );
+		CHECK( health - victim->health == 100 );
 		CHECK( !victim->client->afterliveBurnUntil && lastBurnUntil == 0 );
 	}
 
@@ -236,10 +241,10 @@ int main( void ) {
 	G_AfterliveCharring( otherDk, dk, MOD_GAUNTLET );
 	CHECK( !otherDk->client->afterliveBurnUntil );
 	G_AfterliveCharring( victim, dk, MOD_GAUNTLET );
-	CHECK( victim->client->afterliveBurnUntil == level.time + 5000 );
+	CHECK( victim->client->afterliveBurnUntil == level.time + 10000 );
 	G_AfterliveCharring( mate, dk, MOD_ROCKET );
 	CHECK( !mate->client->afterliveBurnUntil );
-	G_AfterliveExtinguish( victim );
+	G_AfterliveCleanse( victim );
 	CHECK( !victim->client->afterliveBurnUntil && lastBurnUntil == 0 );
 
 	// Teammates neither burn nor take splash.

@@ -470,6 +470,76 @@ CG_StartOrbit_f
 ==================
 */
 
+static void CG_ScreenshotLabel( char *dest, size_t size, const char *source ) {
+	size_t length = 0;
+	while ( *source && *source != '/' && length + 1 < size ) {
+		int c = *source++;
+		if ( c >= 'A' && c <= 'Z' ) {
+			c += 'a' - 'A';
+		}
+		dest[length++] = ( c >= 'a' && c <= 'z' ) || ( c >= '0' && c <= '9' ) ? c : '-';
+	}
+	dest[length] = '\0';
+}
+
+static void CG_GunScaleStep_f(void) {
+	char current[32];
+	trap_Cvar_VariableStringBuffer("cg_gunScale",current,sizeof(current));
+	int delta = atoi(CG_Argv(1));
+	int value = delta ? (int)Com_Clamp(50,130,atoi(current)+Com_Clamp(-80,80,delta)) : 100;
+	trap_Cvar_Set("cg_gunScale",va("%d",value));
+	CG_Printf("cg_gunScale %d%%\n",value);
+	CG_CenterPrint(va("Arme + Waffe  %d%%",value),100,12);
+}
+
+static void CG_AnimationScreenshot_f( void ) {
+	static int sequence;
+	static const char *const views[] = { "ego", "front", "seite-rechts", "seite-links", "hinten", "dev" };
+	static const char *const qcWeapons[WP_NUM_WEAPONS] = {
+		[WP_SHOTGUN] = "super-shotgun",
+		[WP_BFG] = "shotgun",
+		[WP_GRENADE_LAUNCHER] = "tribolt",
+		[WP_PLASMAGUN] = "super-nailgun"
+	};
+	char session[64], champion[MAX_QPATH], weapon[MAX_QPATH];
+	const playerState_t *ps;
+	const char *model, *view, *weaponName = "ohne-waffe";
+	const gitem_t *item;
+	int camera;
+
+	trap_Cvar_VariableStringBuffer( "cg_animScreenshotSession", session, sizeof( session ) );
+	if ( !session[0] || strspn( session, "abcdefghijklmnopqrstuvwxyz0123456789-_" ) != strlen( session ) ||
+	     !cg.snap || !cgs.localServer ) {
+		return;
+	}
+	ps = &cg.predictedPlayerState;
+	if ( ps->clientNum < 0 || ps->clientNum >= MAX_CLIENTS ) {
+		return;
+	}
+	model = Info_ValueForKey( CG_ConfigString( CS_PLAYERS + ps->clientNum ), "model" );
+	CG_ScreenshotLabel( champion, sizeof( champion ), !strncmp( model, "qc_", 3 ) ? model + 3 : model );
+	if ( ps->weapon > WP_NONE && ps->weapon < WP_NUM_WEAPONS ) {
+		item = BG_FindItemForWeapon( ps->weapon );
+		if ( cgs.qcMode && qcWeapons[ps->weapon] ) {
+			weaponName = qcWeapons[ps->weapon];
+		} else if ( item && item->pickup_name ) {
+			weaponName = item->pickup_name;
+		}
+	}
+	CG_ScreenshotLabel( weapon, sizeof( weapon ), weaponName );
+	camera = cg_animCamera.integer;
+	if ( cg.afterlivePeekerNum ) {
+		view = "peeker";
+	} else if ( camera && ps->clientNum == cg.clientNum && ps->pm_type == PM_NORMAL && !( ps->pm_flags & PMF_FOLLOW ) ) {
+		view = camera >= 1 && camera < ARRAY_LEN( views ) ? views[camera] : "dev";
+	} else {
+		view = cg.renderingThirdPerson ? "aussen" : views[0];
+	}
+	trap_SendConsoleCommand( va( "screenshotJPEG \"%s/%04d-%s-%s-%s%s\"\n",
+		session, ++sequence, champion[0] ? champion : "unbekannt", weapon, view,
+		view == views[0] && cg_gunScale.integer != 100 ? va("-scale%d",cg_gunScale.integer) : "" ) );
+}
+
 static void CG_StartOrbit_f( void ) {
 	char var[MAX_TOKEN_CHARS];
 
@@ -567,6 +637,7 @@ static consoleCommand_t	commands[] = {
 	{ "vtell_target", CG_VoiceTellTarget_f },
 	{ "vtell_attacker", CG_VoiceTellAttacker_f },
 	{ "loadhud", CG_LoadHud_f },
+	{ "cg_reloadhud", CG_LoadHud_f },
 	{ "nextTeamMember", CG_NextTeamMember_f },
 	{ "prevTeamMember", CG_PrevTeamMember_f },
 	{ "nextOrder", CG_NextOrder_f },
@@ -592,6 +663,8 @@ static consoleCommand_t	commands[] = {
 	{ "scoresUp", CG_scrollScoresUp_f },
 #endif
 	{ "startOrbit", CG_StartOrbit_f },
+	{ "animScreenshot", CG_AnimationScreenshot_f },
+	{ "gunScaleStep", CG_GunScaleStep_f },
 	//{ "camera", CG_Camera_f },
 	{ "kill", CG_RaceRespawnCommand },
 	{ "+acc", CG_AccuracyDown_f },

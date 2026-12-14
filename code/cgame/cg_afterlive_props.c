@@ -1,26 +1,16 @@
 // AfterLive: client-side physics props for the QC modes.
 //
-// Dropped weapons (the dropped item is drawn as the weapon's own IQM that falls,
-// tumbles and comes to rest) and the ejected QC shotgun shells.  Each prop is a
-// rigid box of eight Verlet corner points held together by distance
-// constraints and collided with the world, the way cg_ragdoll.c moves the
-// champions.  The props only change what is drawn; the server item stays
-// where the server puts it.
+// Ejected shells use Verlet boxes. Weapon pickups follow the server trajectory.
 #include "cg_local.h"
 
 #define PROP_MAX	64
 #define PROP_STEP	10		// ms per physics step
 #define PROP_POINTS	8
 #define PROP_LINKS	28		// every pair of corners
-#define PROP_SEEN	200		// ms an item prop lives on after its entity left the snapshot
-
-typedef enum { PROP_ITEM, PROP_SHELL } propKind_t;
 
 typedef struct {
 	qboolean	inUse, resting;
-	propKind_t	kind;
-	int			entity, identity;			// item props: entity number and its drop time
-	int			start, end, time, lastSeen, quiet;
+	int			start, end, time, quiet;
 	qhandle_t	model;
 	vec3_t		centre;						// bounds centre in model space
 	vec3_t		local[PROP_POINTS];			// corners around the centre, model axes
@@ -48,7 +38,7 @@ static prop_t *PropAlloc( void ) {
 	int i;
 	for ( i = 0; i < PROP_MAX; i++ ) {
 		if ( !props[i].inUse ) return &props[i];
-		if ( props[i].kind == PROP_SHELL && ( oldest->kind != PROP_SHELL || props[i].start < oldest->start ) ) {
+		if ( props[i].start < oldest->start ) {
 			oldest = &props[i];
 		}
 	}
@@ -76,7 +66,7 @@ static qboolean PropSetup( prop_t *p, qhandle_t model, const vec3_t origin, vec3
 	PropLinks();
 	p->inUse = qtrue;
 	p->model = model;
-	p->start = p->time = p->lastSeen = cg.time;
+	p->start = p->time = cg.time;
 	VectorAdd( mins, maxs, p->centre );
 	VectorScale( p->centre, 0.5f, p->centre );
 	p->radius = Com_Clamp( 0.05f, 2.0f, smallest * 0.35f );
@@ -197,40 +187,122 @@ static void PropPose( const prop_t *p, refEntity_t *re ) {
 	re->renderfx = RF_LIGHTING_ORIGIN | RF_NOSHADOW;
 }
 
-/*
-A dropped weapon item: called every frame while the item entity is in the
-snapshot.  The first call sets the weapon IQM up where the item is, with the
-item's velocity and some spin; later calls only keep it alive.
-*/
+// Fit the rotated model's whole bounding box around the server pickup. A corner
+// can already be inside a wall on the very first snapshot of a dropped weapon.
+static qboolean FitWeaponBox( vec3_t center, const vec3_t extent ) {
+	vec3_t mins, maxs, end;
+	trace_t hit;
+	int axis, sign;
+
+	VectorScale( extent, -1, mins );
+	CG_Trace( &hit, center, mins, extent, center, ENTITYNUM_NONE, MASK_SOLID );
+	if ( !hit.startsolid && !hit.allsolid ) return qtrue;
+
+	VectorClear( mins );
+	VectorClear( maxs );
+	for ( int i = 0; i < 3; i++ ) {
+		axis = (i + 2) % 3; // clear the floor before expanding horizontally
+		for ( sign = -1; sign <= 1; sign += 2 ) {
+			VectorCopy( center, end );
+			end[axis] += sign * extent[axis];
+			CG_Trace( &hit, center, mins, maxs, end, ENTITYNUM_NONE, MASK_SOLID );
+			if ( hit.startsolid || hit.allsolid ) return qfalse;
+			if ( hit.fraction == 1 ) continue;
+			end[axis] = center[axis] + hit.endpos[axis] - end[axis] - sign * 0.125f;
+			CG_Trace( &hit, center, mins, maxs, end, ENTITYNUM_NONE, MASK_SOLID );
+			if ( hit.startsolid || hit.allsolid || hit.fraction < 1 ) return qfalse;
+			VectorCopy( end, center );
+		}
+		mins[axis] = -extent[axis];
+		maxs[axis] = extent[axis];
+	}
+	CG_Trace( &hit, center, mins, maxs, center, ENTITYNUM_NONE, MASK_SOLID );
+	return !hit.startsolid && !hit.allsolid;
+}
+
+static qboolean PlaceWeapon( droppedWeaponPose_t *pose, const vec3_t anchor,
+		const vec3_t angles, qboolean landed, qboolean worldGround ) {
+	vec3_t axis[3], extent, center;
+	AnglesToAxis( angles, axis );
+	for ( int k = 0; k < 3; k++ ) {
+		extent[k] = fabsf(axis[0][k]) * pose->halfSize[0] +
+			fabsf(axis[1][k]) * pose->halfSize[1] + fabsf(axis[2][k]) * pose->halfSize[2];
+	}
+	VectorCopy( anchor, center );
+	if ( !FitWeaponBox( center, extent ) ) return qfalse;
+	if ( landed ) {
+		trace_t ground;
+		vec3_t end, mins;
+		VectorCopy( center, end );
+		end[2] -= 2 * ITEM_RADIUS + 2; // server pickup box rests one unit above its support
+		VectorScale( extent, -1, mins );
+		CG_Trace( &ground, center, mins, extent, end, ENTITYNUM_NONE, MASK_SOLID );
+		if ( ground.startsolid || ground.allsolid || ground.fraction == 1 || ground.plane.normal[2] <= 0 )
+			return qfalse;
+		VectorCopy( ground.endpos, center );
+		pose->settled = worldGround && ground.entityNum == ENTITYNUM_WORLD;
+	} else {
+		pose->settled = qfalse;
+	}
+	AxisCopy( axis, pose->axis );
+	VectorCopy( center, pose->center );
+	VectorCopy( anchor, pose->anchor );
+	pose->valid = qtrue;
+	return qtrue;
+}
+
 void CG_AfterLiveItemProp( centity_t *cent, qhandle_t model ) {
 	const entityState_t *es = &cent->currentState;
-	vec3_t origin, velocity, spin, angles, axis[3];
-	prop_t *p;
-	int i;
-
-	for ( i = 0; i < PROP_MAX; i++ ) {
-		p = &props[i];
-		if ( p->inUse && p->kind == PROP_ITEM && p->entity == es->number && p->identity == es->pos.trTime ) {
-			p->lastSeen = cg.time;
-			return;
+	droppedWeaponPose_t *pose = &cent->droppedWeapon;
+	const qboolean landed = es->pos.trType == TR_STATIONARY;
+	refEntity_t re;
+	if ( pose->model != model ) {
+		vec3_t mins, maxs;
+		memset( pose, 0, sizeof(*pose) );
+		trap_R_ModelBounds( model, mins, maxs );
+		VectorAdd( mins, maxs, pose->modelCenter );
+		VectorScale( pose->modelCenter, 0.5f, pose->modelCenter );
+		VectorSubtract( maxs, pose->modelCenter, pose->halfSize );
+		pose->model = model;
+	}
+	if ( !landed || !pose->settled || !VectorCompare( cent->lerpOrigin, pose->anchor ) ) {
+		// The resting orientation must be identical after leaving and re-entering the PVS.
+		const float yaw = (es->number * 47 + es->time % 360) % 360;
+		const float age = (cg.time - cent->trailTime) * 0.001f;
+		vec3_t angles = {0, yaw, 90};
+		vec3_t anchor;
+		trace_t hit;
+		VectorCopy( cent->lerpOrigin, anchor );
+		if ( !landed ) {
+			// A predicted trajectory can pass a wall before the next bounce snapshot arrives.
+			vec3_t last;
+			BG_EvaluateTrajectory( &es->pos, cg.snap->serverTime, last );
+			CG_Trace( &hit, last, NULL, NULL, anchor, es->number, MASK_SOLID );
+			if ( !hit.startsolid && hit.fraction < 1 ) VectorCopy( hit.endpos, anchor );
+			angles[YAW] += age * 100;
+			angles[ROLL] = 20 + age * 220;
 		}
+		qboolean placed = PlaceWeapon( pose, anchor, angles, landed, es->groundEntityNum == ENTITYNUM_WORLD );
+		// In a narrow recess try lying flat lengthwise before retaining the last clear pose.
+		for ( int turn = 0; !placed && turn < 4; turn++ ) {
+			angles[YAW] = yaw + turn * 45;
+			angles[ROLL] = 90;
+			placed = PlaceWeapon( pose, anchor, angles, landed, es->groundEntityNum == ENTITYNUM_WORLD );
+		}
+		if ( !placed && (!pose->valid || Distance( anchor, pose->anchor ) > 2 * ITEM_RADIUS) ) return;
+		if ( placed && pose->settled && cg_debugEvents.integer )
+			CG_Printf( "Dropped weapon %d settled at %.2f %.2f %.2f\n", es->number,
+				pose->center[0], pose->center[1], pose->center[2] );
 	}
-	BG_EvaluateTrajectory( &es->pos, cg.time, origin );
-	BG_EvaluateTrajectoryDelta( &es->pos, cg.time, velocity );
-	VectorSet( angles, 0, ( es->number * 47 + es->pos.trTime ) % 360, es->pos.trType == TR_STATIONARY ? 90 : 20 );
-	AnglesToAxis( angles, axis );
-	if ( es->pos.trType == TR_STATIONARY ) {
-		VectorClear( spin );
-	} else {
-		VectorSet( spin, crandom() * 4, crandom() * 4, crandom() * 2 );
-	}
-	p = PropAlloc();
-	if ( !PropSetup( p, model, origin, axis, velocity, spin ) ) return;
-	p->kind = PROP_ITEM;
-	p->entity = es->number;
-	p->identity = es->pos.trTime;
-	p->bounce = 0.25f;
-	p->friction = 0.35f;
+	memset( &re, 0, sizeof(re) );
+	re.hModel = model;
+	re.renderfx = RF_LIGHTING_ORIGIN | RF_NOSHADOW;
+	AxisCopy( pose->axis, re.axis );
+	VectorCopy( pose->center, re.origin );
+	for ( int k = 0; k < 3; k++ ) VectorMA( re.origin, -pose->modelCenter[k], re.axis[k], re.origin );
+	VectorCopy( re.origin, re.oldorigin );
+	VectorCopy( pose->center, re.lightingOrigin );
+	trap_R_AddRefEntityToScene( &re );
 }
 
 /* An ejected shell; returns qfalse if the model has no usable bounds. */
@@ -244,7 +316,6 @@ qboolean CG_AfterLiveShellProp( qhandle_t model, const vec3_t origin, const vec3
 	VectorSet( spin, crandom() * 12, crandom() * 12, crandom() * 12 );
 	p = PropAlloc();
 	if ( !PropSetup( p, model, origin, axis, velocity, spin ) ) return qfalse;
-	p->kind = PROP_SHELL;
 	p->end = cg.time + lifeMs;
 	p->bounce = 0.45f;
 	p->friction = 0.2f;
@@ -263,8 +334,7 @@ void CG_AfterLiveProps( void ) {
 	for ( i = 0; i < PROP_MAX; i++ ) {
 		prop_t *p = &props[i];
 		if ( !p->inUse ) continue;
-		if ( ( p->kind == PROP_ITEM && cg.time - p->lastSeen > PROP_SEEN ) ||
-				( p->kind == PROP_SHELL && cg.time >= p->end ) ) {
+		if ( cg.time >= p->end ) {
 			p->inUse = qfalse;
 			continue;
 		}

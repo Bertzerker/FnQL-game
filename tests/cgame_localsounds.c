@@ -21,6 +21,7 @@ cg_t cg;
 cgs_t cgs;
 vmCvar_t cg_hitBeep, cg_killBeep, cg_killBeepVolume, cg_announcerLeadsVO, cg_announcerTiesVO;
 static char registered[16][MAX_QPATH], voice[MAX_QPATH];
+static int firstImpressive, humiliation3, fight;
 static int registrations, localSound, localChannel, volumeSound, buffered, bufferedCount;
 static int rewardSound[8], rewardShader[8], rewardCount[8], rewards, clockChecks;
 static char rewardVoice[8][MAX_QPATH];
@@ -35,7 +36,13 @@ void trap_S_StartLocalSound(sfxHandle_t sound, int channel) { localSound = sound
 void trap_S_StartLocalSoundVolume(sfxHandle_t sound, int channel, float level) {
     CHECK(channel == CHAN_LOCAL_SOUND); volumeSound = sound; volume = level;
 }
-sfxHandle_t CG_QLVoice(const char *file) { snprintf(voice, sizeof(voice), "%s", file); return 100; }
+sfxHandle_t CG_QLVoice(const char *file) {
+    if (!strcmp(file, "first_impressive")) ++firstImpressive;
+    if (!strcmp(file, "humiliation3")) ++humiliation3;
+    if (!strcmp(file, "fight")) ++fight;
+    snprintf(voice, sizeof(voice), "%s", file);
+    return 100;
+}
 void CG_AddBufferedSound(sfxHandle_t sound) { buffered = sound; ++bufferedCount; }
 void CG_PushReward(sfxHandle_t sound, qhandle_t shader, int count) {
     CHECK(rewards < 8);
@@ -64,6 +71,8 @@ int main(void) {
     /* Registration: hit0..3 and eight kill beeps everywhere, the teammate
      * hit from TDM up and the capture medal sound in flag/objective modes. */
     Media(GT_FFA);
+    CHECK(firstImpressive == 1 && humiliation3 == 1 && fight == 1);
+    CHECK(!bufferedCount && !rewards && !localSound && !volumeSound);
     CHECK(registrations == 12 && !strcmp(registered[0], "sound/feedback/hit0.ogg"));
     CHECK(!strcmp(registered[3], "sound/feedback/hit3.ogg"));
     CHECK(!strcmp(registered[4], "sound/feedback/impact1.ogg") && !strcmp(registered[9], "sound/feedback/impact6.ogg"));

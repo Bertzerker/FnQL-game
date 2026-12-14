@@ -46,6 +46,18 @@ void CG_DrawCrosshairNameText(float *color) {
         color[3] *= cg_teammateCrosshairNamesOpacity.value;
     } else {
         if (!cg_enemyCrosshairNames.integer) return;
+        /* A fresh crosshair hit already passed the sight trace. During the
+         * one-second fade the camera or the enemy may have moved into cover. */
+        if (cgs.qcActive && cg.snap->ps.persistant[PERS_TEAM] != TEAM_SPECTATOR &&
+            cg.crosshairClientTime != cg.time) {
+            const centity_t *target = &cg_entities[client];
+            trace_t sight;
+            if (!target->currentValid || target->currentState.eType != ET_PLAYER ||
+                (target->currentState.eFlags & EF_DEAD) || (target->currentState.powerups & (1 << PW_INVIS))) return;
+            CG_Trace(&sight, cg.refdef.vieworg, vec3_origin, vec3_origin, target->lerpOrigin,
+                     cg.snap->ps.clientNum, MASK_SOLID);
+            if (sight.startsolid || sight.allsolid || sight.fraction < 1.0f) return;
+        }
         color[3] *= cg_enemyCrosshairNamesOpacity.value;
     }
     CG_Text_Paint(320 - CG_Text_Width(info->name, 0.26f, 0) * 0.5f, 190, 0.26f, color, info->name,

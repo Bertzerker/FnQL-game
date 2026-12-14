@@ -278,6 +278,7 @@ void G_RunAfterliveTotem( gentity_t *totem ) {
 		other->health = other->health + heal > limit
 			? limit : other->health + heal;
 		other->s.health = other->client->ps.stats[STAT_HEALTH] = other->health;
+		G_AfterliveCleanse( other );
 		MarkHealed( totem, i );
 		TotemEvent( totem, AFTERLIVE_TOTEM_HEAL_MARKER );
 		G_LogPrintf( "AfterliveTotem: %i heal %i %i -> %i empowered %i\n", owner->s.number, i, previous, other->health, totem->s.time2 );

@@ -18,9 +18,20 @@ or (at your option) any later version.
 cg_t cg;
 cgs_t cgs;
 vmCvar_t cg_drawCrosshair, cg_crosshairSize, cg_crosshairHealth, cg_crosshairX, cg_crosshairY, cg_crosshairColor,
-    cg_crosshairBrightness, cg_crosshairPulse, cg_crosshairHitColor, cg_crosshairHitStyle, cg_crosshairHitTime;
+    cg_crosshairBrightness, cg_crosshairAlpha, cg_crosshairPulse, cg_crosshairHitColor, cg_crosshairHitStyle, cg_crosshairHitTime,
+    cg_crosshairOutline, cg_crosshairOutlineThickness, cg_crosshairReact,
+    cg_drawCrosshair2, cg_crosshair2Size, cg_crosshair2Color, cg_crosshair2Brightness, cg_crosshair2Alpha, cg_crosshair2Health,
+    cg_crosshair2X, cg_crosshair2Y, cg_crosshair2Outline, cg_crosshair2OutlineThickness, cg_crosshair2React,
+    cg_drawCrosshair3, cg_crosshair3Size, cg_crosshair3Color, cg_crosshair3Brightness, cg_crosshair3Alpha, cg_crosshair3Health,
+    cg_crosshair3X, cg_crosshair3Y, cg_crosshair3Outline, cg_crosshair3OutlineThickness, cg_crosshair3React;
+typedef struct {
+    float x, y, w, h;
+    qhandle_t shader;
+    float color[4];
+} recordedDraw_t;
 static snapshot_t snap;
 static float color[4], pic[5];
+static recordedDraw_t recorded[256];
 static int draws, health, armor;
 
 void QDECL Com_Printf(const char *fmt, ...) { (void)fmt; }
@@ -29,7 +40,16 @@ void CG_GetColorForHealth(int h, int a, vec4_t c) { health = h; armor = a; c[0] 
 void trap_R_SetColor(const float *rgba) { if (rgba) memcpy(color, rgba, sizeof(color)); }
 void trap_R_DrawStretchPic(float x, float y, float w, float h, float s1, float t1, float s2, float t2, qhandle_t shader) {
     CHECK(s1 == 0 && t1 == 0 && s2 == 1 && t2 == 1);
-    pic[0] = x; pic[1] = y; pic[2] = w; pic[3] = h; pic[4] = (float)shader; ++draws;
+    pic[0] = x; pic[1] = y; pic[2] = w; pic[3] = h; pic[4] = (float)shader;
+    if (draws < 256) {
+        recorded[draws].x = x;
+        recorded[draws].y = y;
+        recorded[draws].w = w;
+        recorded[draws].h = h;
+        recorded[draws].shader = shader;
+        memcpy(recorded[draws].color, color, sizeof(color));
+    }
+    ++draws;
 }
 static qboolean Near(float a, float b) { return a > b - 0.01f && a < b + 0.01f; }
 
@@ -40,8 +60,15 @@ int main(void) {
     cg.snap = &snap; cgs.glconfig.vidWidth = 960;
     cg.refdef.x = 0; cg.refdef.y = 0; cg.refdef.width = 960; cg.refdef.height = 600;
     cg_drawCrosshair.integer = 2; cg_crosshairSize.value = 32; cg_crosshairColor.integer = 25;
-    cg_crosshairBrightness.value = 1; cg_crosshairPulse.integer = 1; cg_crosshairHitStyle.integer = 1;
+    cg_crosshairBrightness.value = 1; cg_crosshairAlpha.value = 1; cg_crosshairPulse.integer = 1; cg_crosshairHitStyle.integer = 1;
     cg_crosshairHitTime.value = 200; cg_crosshairHitColor.integer = 1;
+    cg_crosshairOutline.integer = 0; cg_crosshairOutlineThickness.value = 1.0f; cg_crosshairReact.integer = 3;
+    cg_drawCrosshair2.integer = 0; cg_crosshair2Size.value = 48; cg_crosshair2Color.integer = 25;
+    cg_crosshair2Brightness.value = 1; cg_crosshair2Alpha.value = 1; cg_crosshair2Outline.integer = 0; cg_crosshair2OutlineThickness.value = -1.0f;
+    cg_crosshair2React.integer = 2;
+    cg_drawCrosshair3.integer = 0; cg_crosshair3Size.value = 24; cg_crosshair3Color.integer = 25;
+    cg_crosshair3Brightness.value = 1; cg_crosshair3Alpha.value = 1; cg_crosshair3Outline.integer = 0; cg_crosshair3OutlineThickness.value = -1.0f;
+    cg_crosshair3React.integer = 0;
     /* Default: white crosshair 2, 48 px at 960 wide, centred. */
     cg.time = 1000;
     CG_DrawQLCrosshair();
@@ -85,6 +112,51 @@ int main(void) {
     cg.time = 1600; CG_DrawQLCrosshair(); CHECK(color[0] == 1 && color[1] == 1 && pic[2] == 48);
     /* Third person draws nothing. */
     draws = 0; cg.renderingThirdPerson = qtrue; CG_DrawQLCrosshair(); CHECK(!draws);
-    puts("crosshair: colours, indices, pulse, hit styles and placement OK");
+    cg.renderingThirdPerson = qfalse;
+
+    /* Multiple layers (cross in big circle + static dot) & split reactive behavior. */
+    draws = 0;
+    cg_drawCrosshair.integer = 2;  cg_crosshairSize.value = 28; cg_crosshairColor.integer = 25; cg_crosshairReact.integer = 1;
+    cg_drawCrosshair2.integer = 20; cg_crosshair2Size.value = 64; cg_crosshair2Color.integer = 9;  cg_crosshair2React.integer = 2;
+    cg_drawCrosshair3.integer = 25; cg_crosshair3Size.value = 16; cg_crosshair3Color.integer = 1;  cg_crosshair3React.integer = 0;
+    cg_crosshairHitStyle.integer = 4; cg_crosshairPulse.integer = 1;
+    cg.time = 2000; cg.crosshairHitTime = 1900; cg.crosshairHitLevel = 3; cg.itemPickupBlendTime = 1950;
+    /* Even with pickup newer than hit: layer 1 grows/tints by hit, layer 2 grows by pickup, layer 3 stays static. */
+    CG_DrawQLCrosshair();
+    CHECK(draws == 3);
+    CHECK(recorded[0].shader == 101 && Near(recorded[0].w, 28 * 2.5f * 1.5f) &&
+          recorded[0].color[0] == 1 && Near(recorded[0].color[1], 0.5f) && recorded[0].color[2] == 0);
+    CHECK(recorded[1].shader == 119 && Near(recorded[1].w, 64 * 1.25f * 1.5f) &&
+          recorded[1].color[0] == 0 && recorded[1].color[1] == 1 && recorded[1].color[2] == 0);
+    CHECK(recorded[2].shader == 124 && Near(recorded[2].w, 16 * 1.5f) &&
+          recorded[2].color[0] == 1 && recorded[2].color[1] == 0 && recorded[2].color[2] == 0);
+
+    /* Per-layer alpha (semi-transparent layer & zero alpha skip). */
+    draws = 0;
+    cg_crosshairOutline.integer = 0; cg_crosshair2Outline.integer = 0; cg_crosshair3Outline.integer = 0;
+    cg_crosshairAlpha.value = 0.4f;
+    cg_crosshair2Alpha.value = 0.0f;
+    cg_crosshair3Alpha.value = 0.75f;
+    CG_DrawQLCrosshair();
+    CHECK(draws == 2);
+    CHECK(recorded[0].shader == 101 && Near(recorded[0].color[3], 0.4f));
+    CHECK(recorded[1].shader == 124 && Near(recorded[1].color[3], 0.75f));
+    cg_crosshairAlpha.value = 1.0f; cg_crosshair2Alpha.value = 1.0f; cg_crosshair3Alpha.value = 1.0f;
+
+    /* Per-layer outlines and outline thickness (inherited vs overridden). */
+    cg.time = 3000; /* outside hit & pickup windows */
+    draws = 0;
+    cg_crosshairOutline.integer = 1; cg_crosshairOutlineThickness.value = 1.0f;
+    cg_crosshair2Outline.integer = 1; cg_crosshair2OutlineThickness.value = 2.0f;
+    cg_crosshair3Outline.integer = 0;
+    CG_DrawQLCrosshair();
+    /* Layer 1: 1.5px radius -> 2 rings (8+8=16 outline passes) + 1 fill = 17 draws. */
+    /* Layer 2: 3.0px radius -> 4 rings (8+8+12+12=40 outline passes) + 1 fill = 41 draws. */
+    /* Layer 3: 0 outline + 1 fill = 1 draw. Total = 59. */
+    CHECK(draws > 3);
+    CHECK(recorded[0].shader == 101 && recorded[0].color[0] == 0 && recorded[0].color[1] == 0 && recorded[0].color[2] == 0 && recorded[0].color[3] == 1);
+    CHECK(recorded[draws - 1].shader == 124 && recorded[draws - 1].color[0] == 1 && recorded[draws - 1].color[1] == 0);
+
+    puts("crosshair: colours, indices, pulse, hit styles, layers, outlines and split reactions OK");
     return 0;
 }

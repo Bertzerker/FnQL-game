@@ -76,8 +76,14 @@ static int Argument(int n) {
 
 static int __cdecl ProxyConsole(int realTime) {
     char command[64];
+    ((argv_t)imports[12])(0, command, sizeof(command));
+    if (!_stricmp(command, "pxfinish")) {
+        /* Let UI actions already appended by the tested module reach the
+         * server, then allow its reply to arrive before closing the client. */
+        ((void (__cdecl *)(const char *))imports[20])("wait 90\nquit\n");
+        return 1;
+    }
     if (((argc_t)imports[11])() >= 2) {
-        ((argv_t)imports[12])(0, command, sizeof(command));
         if (!_stricmp(command, "pxmouse") && ((argc_t)imports[11])() >= 3) {
             scripted = 1;
             ((mouse_t)wrapped[3])(Argument(1), Argument(2));

@@ -55,16 +55,17 @@ qboolean CG_DrawEndVote(int ownerDraw, float x, float y, float w, float h, int a
     switch (ownerDraw) {
     case CG_VOTEGAMETYPE1: case CG_VOTEGAMETYPE2: case CG_VOTEGAMETYPE3:
         text = CG_VoteChoice("gt", ownerDraw - CG_VOTEGAMETYPE1);
-        CG_SetTextFont(0);
-        CG_Text_Paint(CG_VoteAligned(x, text, align, scale), y - 8, scale, color, text, 0, 0, style);
-        return qtrue;
+        if (!Q_stricmp(text, "Quake Champions Deathmatch"))
+            text = "QC FFA";
+        else if (!Q_stricmpn(text, "Quake Champions ", 16))
+            text = va("QC %s", text + 16);
+        y -= 8;
+        break;
     case CG_VOTEMAP1: case CG_VOTEMAP2: case CG_VOTEMAP3:
     case CG_VOTENAME1: case CG_VOTENAME2: case CG_VOTENAME3:
         choice = ownerDraw >= CG_VOTENAME1 ? ownerDraw - CG_VOTENAME1 : ownerDraw - CG_VOTEMAP1;
         text = CG_VoteChoice(ownerDraw >= CG_VOTENAME1 ? "title" : "map", choice);
-        CG_SetTextFont(0);
-        CG_Text_Paint(CG_VoteAligned(x, text, align, scale), y, scale, color, text, 0, 0, style);
-        return qtrue;
+        break;
     case CG_VOTESHOT1: case CG_VOTESHOT2: case CG_VOTESHOT3: {
         char path[MAX_QPATH];
         text = CG_VoteChoice("map", ownerDraw - CG_VOTESHOT1);
@@ -90,4 +91,11 @@ qboolean CG_DrawEndVote(int ownerDraw, float x, float y, float w, float h, int a
     default:
         return qfalse;
     }
+    if (w > 0) {
+        int width = CG_Text_WidthInFont(text, 0, scale, 0);
+        if (width > w) scale *= w / (width + 1);
+    }
+    CG_SetTextFont(0);
+    CG_Text_Paint(CG_VoteAligned(x, text, align, scale), y, scale, color, text, 0, 0, style);
+    return qtrue;
 }

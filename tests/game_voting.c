@@ -27,6 +27,7 @@ static gclient_t clients[8];
 static const char *args[4];
 static char config[12][MAX_STRING_CHARS], messages[8192], console[2048];
 static char changedCvar[64], changedValue[64], nextmap[MAX_STRING_CHARS];
+static const char *mod, *activeFactory;
 static int closed, opened, factoryQueries, shuffled;
 
 void QDECL Com_Error( int code, const char *format, ... ) {
@@ -54,8 +55,12 @@ void trap_SetConfigstring( int index, const char *text ) {
 }
 
 void trap_Cvar_VariableStringBuffer( const char *name, char *text, int capacity ) {
-	CHECK( !strcmp( name, "nextmap" ) );
-	Q_strncpyz( text, nextmap, capacity );
+	if ( !strcmp(name, "fs_game") ) Q_strncpyz(text, mod, capacity);
+	else if ( !strcmp(name, "g_factory") ) Q_strncpyz(text, activeFactory, capacity);
+	else {
+		CHECK( !strcmp(name, "nextmap") );
+		Q_strncpyz(text, nextmap, capacity);
+	}
 }
 
 void trap_Cvar_Set( const char *name, const char *value ) {
@@ -82,7 +87,7 @@ void trap_FS_FCloseFile( fileHandle_t file ) {
 }
 qboolean trap_FactoryExists( const char *name ) {
 	++factoryQueries;
-	return !strcmp( name, "custom_ffa" );
+	return !strcmp( name, "custom_ffa" ) || !strcmp(name, "qctdm") || !strcmp(name, "qcffa");
 }
 void G_ShuffleTeams( void ) {
 	++shuffled;
@@ -118,6 +123,7 @@ static void Reset( int players ) {
 	for ( i = 0; i < ARRAY_LEN( args ); ++i )
 		args[i] = NULL;
 	messages[0] = console[0] = changedCvar[0] = changedValue[0] = nextmap[0] = 0;
+	mod = activeFactory = "";
 	opened = closed = factoryQueries = shuffled = 0;
 	g_allowVote.integer = 1;
 	g_teamSizeMin.integer = 1;
@@ -393,7 +399,25 @@ static void TestShuffle( void ) {
 	CHECK( shuffled == 1 && !console[0] );
 }
 
+static void TestAfterLiveMapVote( void ) {
+	Reset( 2 );
+	mod = "afterlive";
+	activeFactory = "qcffa";
+	Call( 0, "map", "campgrounds", "tdm" );
+	CHECK( !strcmp(level.voteString, "map campgrounds qctdm") );
+	Reset( 2 );
+	mod = "afterlive";
+	activeFactory = "qctdm";
+	Call( 0, "map", "campgrounds", NULL );
+	CHECK( !strcmp(level.voteString, "map campgrounds") );
+	Reset( 2 );
+	mod = "afterlive";
+	Call( 0, "map", "campgrounds", "ctf" );
+	CHECK( !level.voteTime );
+}
+
 int main( void ) {
+	TestAfterLiveMapVote();
 	TestLifecycle();
 	TestElectorate();
 	TestPrivileges();

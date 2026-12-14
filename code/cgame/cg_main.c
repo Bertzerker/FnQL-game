@@ -821,6 +821,18 @@ static void CG_RegisterGraphics( void ) {
 	cgs.media.medalDefend = trap_R_RegisterShaderNoMip( "medal_defense" );	// retail 0x100246ee
 	cgs.media.medalAssist = trap_R_RegisterShaderNoMip( "medal_assist" );
 	cgs.media.medalCapture = trap_R_RegisterShaderNoMip( "medal_capture" );
+	CG_RegisterQLAwardShaders();
+	// Shared by the duel and team pickup strips. Warm the same names
+	// the owner-draws will resolve when a pickup first appears.
+	{
+		static const char *const pickupIcons[] = {
+			"pickup_RA", "pickup_YA", "pickup_GA", "pickup_MH", "pickup_MK",
+			"pickup_QUAD", "pickup_BS", "pickup_REGEN", "pickup_HASTE", "pickup_INVIS",
+			"pickup_NTRLFLAG", "pickup_REDFLAG", "pickup_BLUEFLAG", "ui/assets/flags/none.tga"
+		};
+		for ( i = 0; i < ARRAY_LEN( pickupIcons ); ++i )
+			trap_R_RegisterShaderNoMip( pickupIcons[i] );
+	}
 
 
 	memset( cg_items, 0, sizeof( cg_items ) );
@@ -873,6 +885,7 @@ static void CG_RegisterGraphics( void ) {
 		Com_sprintf( name, sizeof(name), "*%i", i );
 		cgs.inlineDrawModel[i] = trap_R_RegisterModel( name );
 		trap_R_ModelBounds( cgs.inlineDrawModel[i], mins, maxs );
+		CG_SetInlineTraceBounds( i, mins, maxs );
 		for ( j = 0 ; j < 3 ; j++ ) {
 			cgs.inlineModelMidpoints[i][j] = mins[j] + 0.5 * ( maxs[j] - mins[j] );
 		}
@@ -1851,7 +1864,7 @@ void CG_Init( int serverMessageNum, int serverCommandSequence, int clientNum ) {
 
 	CG_LoadingString( "sounds" );
 
-	CG_ResetQCActionSounds();
+	CG_RegisterQCActionSounds();
 	CG_RegisterSounds();
 	CG_LoadingStageDone();
 

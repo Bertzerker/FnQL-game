@@ -460,7 +460,7 @@ static int Pickup_Health( gentity_t *ent, gentity_t *other ) {
 	int			max;
 
 	// Any health pickup puts out a Death Knight's fire and feeds Galena's Channeling.
-	G_AfterliveExtinguish( other );
+	G_AfterliveCleanse( other );
 	G_AfterliveChanneling( other, tag == HEALTH_TIER_MEGA );
 
 	max = client->ps.stats[STAT_MAX_HEALTH];
@@ -1556,6 +1556,7 @@ static qboolean G_ItemAllowed( const gitem_t *item ) {
 		if ( !g_spawnItemAmmo.integer || g_infiniteAmmo.integer ) {
 			return qfalse;
 		}
+		if ( g_qcMode.integer ) return qtrue;  // Keep the ammo types placed by the QC layout.
 		if ( g_ammoPackHack.integer ) {
 			return qtrue;	// every ammo box becomes an ammo pack below
 		}
@@ -1609,7 +1610,7 @@ static void G_SpawnItemInternal( gentity_t *ent, gitem_t *item, qboolean force )
 	G_SpawnFloat( "random", "0", &ent->random );
 	G_SpawnFloat( "wait", "0", &ent->wait );
 
-	if ( g_ammoPackHack.integer && item->giType == IT_AMMO ) {
+	if ( !g_qcMode.integer && g_ammoPackHack.integer && item->giType == IT_AMMO ) {
 		if ( item->giTag == WP_NUM_WEAPONS ) {
 			if ( !force ) {
 				ent->tag = TAG_DONTSPAWN;

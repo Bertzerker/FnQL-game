@@ -2292,6 +2292,8 @@ BotWantsToRetreat
 int BotWantsToRetreat(bot_state_t *bs) {
 	aas_entityinfo_t entinfo;
 
+	// This battle node fires while navigating to the long-term goal.
+	if (gametype == GT_DOMINATION && level.domPointCount > 0) return qtrue;
 	if (gametype == GT_CTF) {
 		//always retreat when carrying a CTF flag
 		if (BotCTFCarryingFlag(bs))
@@ -2345,6 +2347,7 @@ BotWantsToChase
 int BotWantsToChase(bot_state_t *bs) {
 	aas_entityinfo_t entinfo;
 
+	if (gametype == GT_DOMINATION && level.domPointCount > 0) return qfalse;
 	if (gametype == GT_CTF) {
 		//never chase when carrying a CTF flag
 		if (BotCTFCarryingFlag(bs))
@@ -3022,6 +3025,9 @@ int BotFindEnemy(bot_state_t *bs, int curenemy) {
 	float squaredist, cursquaredist;
 	aas_entityinfo_t entinfo, curenemyinfo;
 	vec3_t dir, angles;
+	const gentity_t *point;
+	qboolean currentIntruder = qfalse;
+	int selected = -1, selectedHeard = qfalse;
 
 	// Respond to fire from a deployable through the regular battle AI.
 	int deployable = level.clients[bs->client].afterliveSentryThreat;
@@ -3059,11 +3065,16 @@ int BotFindEnemy(bot_state_t *bs, int curenemy) {
 	healthdecrease = bs->lasthealth > bs->inventory[INVENTORY_HEALTH];
 	//remember the current health value
 	bs->lasthealth = bs->inventory[INVENTORY_HEALTH];
+	point = BotContestedDefensePoint(bs);
 	//
 	if (curenemy >= 0) {
 		BotEntityInfo(curenemy, &curenemyinfo);
 		if (EntityCarriesFlag(&curenemyinfo)) return qfalse;
 		cursquaredist = BotDistanceSquared(curenemyinfo.origin, bs->origin);
+		currentIntruder = point && curenemy < level.maxclients && curenemyinfo.valid &&
+			!EntityIsDead(&curenemyinfo) &&
+			BotDistanceSquared(curenemyinfo.origin, point->r.currentOrigin) <= Square(point->count) &&
+			BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, curenemy);
 	}
 	else {
 		cursquaredist = 0;
@@ -3122,18 +3133,20 @@ int BotFindEnemy(bot_state_t *bs, int curenemy) {
 		}
 		//calculate the distance towards the enemy
 		squaredist = BotDistanceSquared(entinfo.origin, bs->origin);
+		qboolean intruder = point && BotDistanceSquared(entinfo.origin, point->r.currentOrigin) <= Square(point->count);
+		if (!intruder && (selected >= 0 || currentIntruder)) continue;
 		//if this entity is not carrying a flag
 		if (!EntityCarriesFlag(&entinfo))
 		{
 			//if this enemy is further away than the current one
-			if (curenemy >= 0 && squaredist > cursquaredist) continue;
+			if (curenemy >= 0 && (!intruder || currentIntruder) && squaredist > cursquaredist) continue;
 		} //end if
 		//if the bot has no
 		if (squaredist > Square(alertness * 4000.0 + 900.0)) continue;
 		//if on the same team
 		if (BotSameTeam(bs, i)) continue;
 		//if the bot's health decreased or the enemy is shooting
-		if (curenemy < 0 && (healthdecrease || EntityIsShooting(&entinfo)))
+		if (intruder || (curenemy < 0 && (healthdecrease || EntityIsShooting(&entinfo))))
 			f = 360;
 		else
 			f = (float)( 180.0 - ( 90.0 - ( squaredist > Square(810) ? Square(810) : squaredist ) / 7290.0 ) );
@@ -3141,12 +3154,14 @@ int BotFindEnemy(bot_state_t *bs, int curenemy) {
 		heard = qfalse;
 		vis = BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, f, i);
 		if (vis <= 0) {
+			// A contested flag alerts the guard, but gives no target through a wall.
+			if (intruder && (selected >= 0 || curenemy >= 0)) continue;
 			//a skill 4+ bot also goes after an enemy it heard
 			if (!BotHuntsHeardEnemy(bs, i)) continue;
 			heard = qtrue;
 		}
 		//if the enemy is quite far away, not shooting and the bot is not damaged
-		if (curenemy < 0 && squaredist > Square(100) && !healthdecrease && !EntityIsShooting(&entinfo))
+		if (!(intruder && vis > 0) && curenemy < 0 && squaredist > Square(100) && !healthdecrease && !EntityIsShooting(&entinfo))
 		{
 			//check if we can avoid this enemy
 			VectorSubtract(bs->origin, entinfo.origin, dir);
@@ -3159,11 +3174,16 @@ int BotFindEnemy(bot_state_t *bs, int curenemy) {
 				if (BotWantsToRetreat(bs)) continue;
 			}
 		}
-		//found an enemy
-		bs->enemy = entinfo.number;
+		// Keep the usual first eligible enemy as fallback while checking for a visible intruder.
+		selected = entinfo.number;
+		selectedHeard = heard;
+		if (!point || (intruder && vis > 0)) break;
+	}
+	if (selected >= 0) {
+		bs->enemy = selected;
 		if (curenemy >= 0) bs->enemysight_time = (float)( (double)FloatTime() - 2.0 );
 		else bs->enemysight_time = FloatTime();
-		bs->enemyheard = heard;
+		bs->enemyheard = selectedHeard;
 		bs->enemysuicide = qfalse;
 		bs->enemydeath_time = 0;
 		bs->enemyvisible_time = FloatTime();

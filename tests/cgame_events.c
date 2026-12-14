@@ -32,7 +32,8 @@ static snapshot_t snapshot;
 static localEntity_t puff;
 static int puffCount;
 static int bufferedSound, missingAlternate;
-static char lastVoice[MAX_QPATH], lastMedal[MAX_QPATH];
+static char lastVoice[MAX_QPATH], medalNames[10][MAX_QPATH], awardVoices[18][MAX_QPATH];
+static int medalRegistrations, voiceRegistrations;
 static int damagePlums;
 static int bleeds, sparks;
 static vec3_t bloodPosition;
@@ -78,8 +79,9 @@ void CG_Bleed(const vec3_t origin, int entity) {
 
 void CG_AddBufferedSound(sfxHandle_t sound) { bufferedSound = sound; }
 qhandle_t trap_R_RegisterShaderNoMip(const char *name) {
-    strcpy(lastMedal, name);
-    return 101;
+    CHECK(medalRegistrations < ARRAY_LEN(medalNames));
+    strcpy(medalNames[medalRegistrations], name);
+    return 101 + medalRegistrations++;
 }
 
 qhandle_t trap_R_RegisterShader(const char *name) {
@@ -113,6 +115,10 @@ int QDECL Com_sprintf(char *dest, int size, const char *format, ...) {
 sfxHandle_t trap_S_RegisterSound(const char *name, qboolean compressed) {
     if (compressed) {
         strcpy(lastVoice, name);
+        if (++voiceRegistrations <= ARRAY_LEN(awardVoices)) {
+            strcpy(awardVoices[voiceRegistrations - 1], name);
+            return 199 + voiceRegistrations;
+        }
         return missingAlternate && strncmp(name, "sound/vo/", 9) ? 0 : 100;
     }
     CHECK(!compressed && registrations < 32);
@@ -137,7 +143,11 @@ int main(void) {
     entityState_t *event = &cent.currentState;
     cgTimedItem_t before[CG_MAX_TIMED_ITEMS];
     int i;
+    CG_RegisterQLAwardShaders();
     CG_RegisterQLEventSounds();
+    CHECK(medalRegistrations == 10 && voiceRegistrations == 18 && !cg.rewardStack && !bufferedSound);
+    CHECK(!strcmp(awardVoices[3], "sound/vo/rampage1.ogg") && !strcmp(awardVoices[5], "sound/vo/rampage3.ogg"));
+    CHECK(!strcmp(awardVoices[13], "sound/vo/headshot.ogg") && !strcmp(medalNames[5], "medal_headshot"));
     CHECK(registrations == 13 && !strcmp(registered[12], "sound/items/kam_explode_far.ogg"));
     CHECK(!strcmp(registered[0], "sound/player/footsteps/snow1.ogg"));
     CHECK(!strcmp(registered[7], "sound/player/footsteps/wood4.ogg"));
@@ -215,15 +225,16 @@ int main(void) {
     event->event = EV_AWARD; event->clientNum = snapshot.ps.clientNum;
     event->generic1 = 5; event->modelindex2 = 2;
     CHECK(CG_QL_EntityEvent(&cent) && cg.rewardStack == 1 && cg.rewardCount[1] == 2);
-    CHECK(cg.rewardSound[1] == 100 && cg.rewardShader[1] == 101);
-    CHECK(!strcmp(lastVoice, "sound/vo/headshot.ogg") && !strcmp(lastMedal, "medal_headshot"));
+    CHECK(cg.rewardSound[1] == 213 && cg.rewardShader[1] == 106);
+    CHECK(voiceRegistrations == 18 && medalRegistrations == 10);
     event->generic1 = 8; event->modelindex2 = 17; cg_announcer.integer = 2;
     CHECK(CG_QL_EntityEvent(&cent) && cg.rewardCount[2] == 1);
-    CHECK(!strcmp(lastVoice, "sound/vo_evil/first_frag.ogg") && !strcmp(lastMedal, "medal_firstfrag"));
+    CHECK(!strcmp(lastVoice, "sound/vo_evil/first_frag.ogg") && !strcmp(medalNames[8], "medal_firstfrag"));
+    CHECK(cg.rewardShader[2] == 109);
     event->generic1 = 0; cg_announcer.integer = 3;
     CHECK(CG_QL_EntityEvent(&cent) && cg.rewardCount[3] == 17);
     CHECK(!strncmp(lastVoice, "sound/vo_female/combokill", 23));
-    CHECK(!strcmp(lastMedal, "medal_combokill"));
+    CHECK(cg.rewardShader[3] == 101 && !strcmp(medalNames[0], "medal_combokill"));
     missingAlternate = 1; event->generic1 = 7;
     CHECK(CG_QL_EntityEvent(&cent) && !strcmp(lastVoice, "sound/vo/quad_god.ogg"));
     CHECK(cg.rewardStack == 4);

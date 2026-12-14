@@ -63,6 +63,10 @@ int main(void) {
     CHECK(!strcmp(Draw(CG_MAP_NAME, 0), "Campgrounds"));
     cgs.gametype = GT_FFA;
     CHECK(!strcmp(Draw(CG_MATCH_DETAILS, 0), "MATCH SUMMARY - FFA - Campgrounds") && font == 0);
+    cgs.warpath = qtrue;
+    CHECK(!strcmp(CG_GametypeTag(GT_DOMINATION), "Warpath"));
+    cgs.warpath = qfalse;
+    CHECK(!strcmp(CG_GametypeTag(GT_DOMINATION), "DOM"));
     CHECK(!strcmp(CG_GametypeTag(GT_FREEZE), "FT") && !strcmp(CG_GametypeTag(99), "ERR") && !strcmp(CG_GametypeTag(-1), "ERR"));
 
     /* End conditions (0x10034280). */

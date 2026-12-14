@@ -137,6 +137,10 @@ static void Cmd_Privilege_f( gentity_t *caller ) {
 		return;
 	}
 	if ( tier ) {
+		if (g_afterliveClasses.integer && !G_VerifiedSteamPlayer(target - g_entities)) {
+			G_CommandReply(caller, "print \"A verified Steam account is required.\n\"");
+			return;
+		}
 		if ( !ChangeAccess(caller, target, tier, qfalse) ) return;
 	} else G_RemoveAccess(trap_GetSteamId64(target - g_entities));
 	target->client->pers.privileges = tier;
@@ -501,18 +505,18 @@ qboolean G_AdminCommand( gentity_t *ent, const char *cmd ) {
 	const adminCommand_t	*command;
 	int						i;
 
-	if ( ent && g_afterliveClasses.integer && !Q_stricmp( cmd, "addbot" ) ) {
-		if ( !G_CanAddBot( ent - g_entities ) )
-			G_CommandReply( ent, "print \"Adding bots on this server requires a Steam administrator.\n\"" );
-		else if ( !trap_Cvar_VariableIntegerValue( "bot_enable" ) )
-			G_CommandReply( ent, "print \"Bots are disabled on this server.\n\"" );
-		else if ( trap_Argc() < 2 || trap_Argc() > 4 )
-			G_CommandReply( ent, "print \"Usage: addbot <bot> [skill] [team]\n\"" );
-		else
-			Svcmd_AddBot_f();
+	if (ent && g_afterliveClasses.integer && (!Q_stricmp(cmd, "addbot") || !Q_stricmp(cmd, "players") ||
+		!Q_stricmp(cmd, "?"))) ent->client->pers.privileges = G_ClientPrivilege(ent - g_entities);
+	if (ent && g_afterliveClasses.integer && !Q_stricmp(cmd, "addbot")) {
+		if (ent->client->pers.privileges < 2)
+			G_CommandReply(ent, "print \"Adding bots on this server requires a Steam administrator.\n\"");
+		else if (!trap_Cvar_VariableIntegerValue("bot_enable"))
+			G_CommandReply(ent, "print \"Bots are disabled on this server.\n\"");
+		else if (trap_Argc() < 2 || trap_Argc() > 4)
+			G_CommandReply(ent, "print \"Usage: addbot <bot> [skill] [team]\n\"");
+		else Svcmd_AddBot_f();
 		return qtrue;
 	}
-
 	for ( i = 0; i < ARRAY_LEN( adminCommands ); i++ ) {
 		command = &adminCommands[i];
 		if ( Q_stricmp( cmd, command->name ) ) {
@@ -521,6 +525,8 @@ qboolean G_AdminCommand( gentity_t *ent, const char *cmd ) {
 		if ( !command->retailHandler ) {
 			return qfalse;
 		}
+		if (ent && command->privilege && g_afterliveClasses.integer)
+			ent->client->pers.privileges = G_ClientPrivilege(ent - g_entities);
 		if ( ent && ent->client->pers.privileges < command->privilege ) {
 			G_CommandReply( ent,
 				"print \"You do not have the privileges required to use this command\n\"" );

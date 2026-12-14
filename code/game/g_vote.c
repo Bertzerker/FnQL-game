@@ -167,6 +167,30 @@ static qboolean PrepareVote( int caller, voteKind_t kind, const char *arg, const
 			VoteMessage( caller, "Map does not exist." );
 			return qfalse;
 		}
+		/* Older clients send the base gametype token from the map vote menu. */
+		{
+			char mod[MAX_QPATH], current[MAX_QPATH];
+			static const char *const modes[] = { "ffa", "duel", "tdm", "ca", "dom", "warpath" };
+			static const char *const qc[] = { "qcffa", "qcduel", "qctdm", "qcca", "qcdom", "qcwarpath" };
+			trap_Cvar_VariableStringBuffer( "fs_game", mod, sizeof(mod) );
+			if ( !Q_stricmp( mod, "afterlive" ) ) {
+				trap_Cvar_VariableStringBuffer( "g_factory", current, sizeof(current) );
+				for ( i = 0; i < ARRAY_LEN(modes); i++ ) {
+					if ( !*factory && !Q_stricmp(current, qc[i]) ) break;
+					if ( *factory && (!Q_stricmp(factory, modes[i]) || !Q_stricmp(factory, qc[i])) ) {
+						factory = qc[i];
+						break;
+					}
+				}
+				if ( i == ARRAY_LEN(modes) ) {
+					if ( *factory ) {
+						VoteMessage( caller, "Choose an AfterLive game mode." );
+						return qfalse;
+					}
+					factory = "qcffa";
+				}
+			}
+		}
 		if ( *factory && !trap_FactoryExists( factory ) ) {
 			VoteMessage( caller, "Factory does not exist." );
 			return qfalse;

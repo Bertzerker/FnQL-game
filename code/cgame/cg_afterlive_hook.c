@@ -123,6 +123,12 @@ static qboolean DrawHook( centity_t *cent ) {
 	}
 	if (state->frame) return qtrue;
 	HookHand( owner, hand );
+	if (cg_debugAnim.integer == 4 && owner == cg.clientNum) {
+		const qboolean ego = !cg.renderingThirdPerson;
+		const qboolean attached = ego ? viewWristFrame == cg.clientFrame :
+			hookHands[owner].time > 0 && cg.time - hookHands[owner].time < 100;
+		CG_Printf("HookCable %d %d %d\n", ego, latched, attached);
+	}
 	VectorSubtract( cent->lerpOrigin, hand, delta );
 	length = VectorNormalize( delta );
 	PerpendicularVector( side, delta );

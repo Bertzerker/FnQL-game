@@ -27,7 +27,9 @@
 
 // AfterLive uses the existing missile fields for its acid effects.
 #define AFTERLIVE_ACID_MISSILE_MARKER 0xA7
+#define AFTERLIVE_ABILITY_PLUM 1 /* EV_DAMAGEPLUM eventParm */
 #define AFTERLIVE_ORB_MARKER 0xA8
+#define AFTERLIVE_ORB_CORE_RADIUS 8.0f
 #define AFTERLIVE_TRAIL_MARKER 0xA9
 #define AFTERLIVE_FLAME_MARKER 0xAA
 #define AFTERLIVE_FIRE_MARKER 0xAB

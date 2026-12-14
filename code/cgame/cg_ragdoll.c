@@ -31,7 +31,7 @@ typedef struct {
     qhandle_t releaseModel;
     float length[LINKS];
     int time, observed, owner, start, logged;
-    qboolean sampled, dead, confirmedSkin, upperContact;
+    qboolean haveLivePose, dead, confirmedSkin, upperContact;
 } ragdoll_t;
 static qboolean hasOriginalLeftFingers(const ragdoll_t *r) {
     return r->champion==RD_VISOR || r->champion==RD_STROGG || r->champion==RD_DEATH_KNIGHT || r->champion==RD_BJ || r->champion==RD_RANGER || r->champion==RD_ANARKI;
@@ -490,11 +490,13 @@ qboolean CG_ChampionRagdoll(centity_t *cent,const refEntity_t *legs,const refEnt
     r->releaseModel=champion==RD_VISOR?cgs.media.visorReleaseUpper:champion==RD_STROGG?cgs.media.stroggReleaseUpper:champion==RD_SORLAG?cgs.media.sorlagReleaseUpper:champion==RD_SLASH?cgs.media.slashReleaseUpper:champion==RD_SCALEBEARER?cgs.media.scalebearerReleaseUpper:champion==RD_NYX?cgs.media.nyxReleaseUpper:champion==RD_KEEL?cgs.media.keelReleaseUpper:champion==RD_GALENA?cgs.media.galenaReleaseUpper:champion==RD_DOOM?0:champion==RD_DEATH_KNIGHT?cgs.media.deathKnightReleaseUpper:champion==RD_CLUTCH?cgs.media.clutchReleaseUpper:champion==RD_BJ?cgs.media.bjReleaseUpper:champion==RD_ATHENA?cgs.media.athenaReleaseUpper:champion==RD_ANARKI?cgs.media.anarkiReleaseUpper:champion==RD_RANGER?cgs.media.rangerReleaseUpper:cgs.media.eisenReleaseUpper;
     if (r->mode==1 && !submitPose) return qfalse;
     if (!(cent->currentState.eFlags & EF_DEAD)) {
-        if (r->sampled && r->observed==cg.time && !r->dead) return qfalse;
+        if (r->haveLivePose && r->observed==cg.time && !r->dead) return qfalse;
         // bg_misc copies player velocity into trDelta even for TR_INTERPOLATE.
         // Differencing rendered positions amplifies snapshot corrections.
         VectorCopy(cent->currentState.pos.trDelta,r->velocity);
-        r->sampled=samplePose(r,legs,upper);
+        // All tag inputs (model, frames, interpolation and transform) are
+        // in these copies. Resolve the joints once, when physics starts.
+        r->haveLivePose=qtrue;
         r->appearance[0]=*legs; r->appearance[1]=*upper; r->appearance[2]=*head;
         r->dead=qfalse;
         r->observed=cg.time;
@@ -504,7 +506,8 @@ qboolean CG_ChampionRagdoll(centity_t *cent,const refEntity_t *legs,const refEnt
         if (entity!=owner && states[owner].champion==champion && states[owner].dead && cg.time-states[owner].observed<500)
             *r=states[owner];
         else {
-            if (!r->sampled || r->dead || cg.time-r->observed>200) {
+            if (!r->haveLivePose || r->dead || cg.time<r->observed || cg.time-r->observed>200 ||
+                !samplePose(r,&r->appearance[0],&r->appearance[1])) {
                 if (!samplePose(r,legs,upper)) return qfalse;
                 r->appearance[0]=*legs; r->appearance[1]=*upper; r->appearance[2]=*head;
                 VectorCopy(cent->currentState.pos.trDelta,r->velocity);

@@ -112,18 +112,14 @@ static void UI_LoadArenasFromFile( char *filename ) {
 UI_LoadArenas
 ===============
 */
-void UI_LoadArenas( void ) {
+static void UI_LoadStandardArenas( void ) {
 	int			numdirs;
 	vmCvar_t	arenasFile;
 	char		filename[128];
 	char		dirlist[32768];
 	char*		dirptr;
-	int			i, n;
+	int			i;
 	int			dirlen;
-	char		*type;
-
-	ui_numArenas = 0;
-	uiInfo.mapCount = 0;
 
 	trap_Cvar_Register( &arenasFile, "g_arenasFile", "", CVAR_INIT|CVAR_ROM );
 	if( *arenasFile.string ) {
@@ -140,6 +136,35 @@ void UI_LoadArenas( void ) {
 		dirlen = strlen(dirptr);
 		Com_sprintf(filename, sizeof(filename), "scripts/%s", dirptr);
 		UI_LoadArenasFromFile(filename);
+	}
+}
+
+void UI_LoadArenas( void ) {
+	fileHandle_t file;
+	char list[MAX_ARENAS_TEXT], *cursor, *map;
+	int n, length;
+	char *type;
+
+	ui_numArenas = 0;
+	uiInfo.mapCount = 0;
+	length = trap_FS_FOpenFile("scripts/afterlive-maplist.txt", &file, FS_READ);
+	if (!file) {
+		UI_LoadStandardArenas();
+	} else {
+		if (length >= 0 && length < sizeof(list)) {
+			trap_FS_Read(list, length, file);
+			list[length] = '\0';
+			cursor = list;
+			while (*(map = COM_Parse(&cursor))) {
+				if (strlen(map) + sizeof("scripts/.arena") > MAX_QPATH ||
+				    map[strspn(map, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")]) continue;
+				if (trap_FS_FOpenFile(va("maps/%s.bsp", map), NULL, FS_READ) > 0)
+					UI_LoadArenasFromFile(va("scripts/%s.arena", map));
+			}
+		} else {
+			trap_Print(S_COLOR_RED "Invalid AfterLive map list size\n");
+		}
+		trap_FS_FCloseFile(file);
 	}
 	/* Retail loads arenas silently; the count remains a ui_debug diagnostic. */
 	if ( ui_debug.integer ) trap_Print( va( "%i arenas parsed\n", ui_numArenas ) );

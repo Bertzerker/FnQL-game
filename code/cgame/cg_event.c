@@ -305,6 +305,25 @@ void CG_EntityEvent( centity_t *cent, vec3_t position, int entityNum ) {
 
 	if (CG_QL_EntityEvent(cent)) return;
 
+	// The grenade slot also carries Keel grenades and other ability effects.
+	if ( cgs.qcMode && es->weapon == WP_GRENADE_LAUNCHER && es->generic1 == QC_BOLT_MARKER ) {
+		switch ( event ) {
+		case EV_GRENADE_BOUNCE:
+			CG_RegisterWeapon( WP_GRENADE_LAUNCHER );
+			trap_S_StartSound( position, es->number, CHAN_AUTO, cgs.media.triboltStickSound );
+			return;
+		case EV_MISSILE_HIT:
+		case EV_MISSILE_MISS:
+		case EV_MISSILE_MISS_METAL:
+			if ( event == EV_MISSILE_HIT ) CG_Bleed( position, es->otherEntityNum );
+			ByteToDir( es->eventParm, dir );
+			CG_TriboltExplosion( position, dir );
+			return;
+		default:
+			break;
+		}
+	}
+
 	switch ( event ) {
 	//
 	// movement generated events

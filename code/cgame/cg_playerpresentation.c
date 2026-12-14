@@ -373,6 +373,13 @@ static void CG_PlayerFloatSprite( const centity_t *cent, qhandle_t shader, qbool
 	ent.reType = RT_SPRITE;
 	ent.customShader = shader;
 	ent.radius = 10;
+	if ( shader && ( shader == cgs.media.flagCarrierShader ||
+		shader == cgs.media.flagCarrierHitShader ||
+		shader == cgs.poiMedia.neutralFlag ) ) {
+		float flagScale = CG_ClampWorldIconScale( cg_flagScale.value );
+		ent.radius *= flagScale;
+		ent.origin[2] += ent.radius - 10.0f;
+	}
 	ent.renderfx = rf;
 	ent.shaderRGBA[0] = 255;
 	ent.shaderRGBA[1] = 255;

@@ -43,8 +43,21 @@ void CG_AdjustPositionForMover(const vec3_t in, int mover, int from, int to, vec
                               const vec3_t anglesIn, vec3_t anglesOut) {
     (void)mover; (void)from; (void)to; VectorCopy(in,out); VectorCopy(anglesIn,anglesOut);
 }
-clipHandle_t trap_CM_InlineModel(int model) { (void)model; CHECK(0); return 0; }
-clipHandle_t trap_CM_TempBoxModel(const vec3_t mins, const vec3_t maxs) { (void)mins; (void)maxs; CHECK(0); return 0; }
+enum { TEST_MOVER = 1, TEST_BODY, TEST_TURRET };
+static int tempBoxes, boxTraces, moverTraces;
+clipHandle_t trap_CM_InlineModel(int model) {
+    CHECK(model == TEST_MOVER);
+    return model;
+}
+clipHandle_t trap_CM_TempBoxModel(const vec3_t mins, const vec3_t maxs) {
+    ++tempBoxes;
+    if (mins[2] == 0) {
+        CHECK(maxs[0] == AFTERLIVE_TURRET_HALF_WIDTH && maxs[2] == AFTERLIVE_TURRET_HEIGHT);
+        return TEST_TURRET;
+    }
+    CHECK(mins[0] == -16 && maxs[1] == 16 && mins[2] == -24 && maxs[2] == 32);
+    return TEST_BODY;
+}
 int trap_CM_PointContents(const vec3_t point, clipHandle_t model) { (void)model; return point[2] < 0 ? CONTENTS_SOLID : 0; }
 int trap_CM_TransformedPointContents(const vec3_t point, clipHandle_t model, const vec3_t origin, const vec3_t angles) {
     (void)point; (void)model; (void)origin; (void)angles; CHECK(0); return 0;
@@ -70,8 +83,18 @@ void trap_CM_BoxTrace(trace_t *trace, const vec3_t start, const vec3_t end,
 void trap_CM_TransformedBoxTrace(trace_t *trace, const vec3_t start, const vec3_t end,
                                 const vec3_t mins, const vec3_t maxs, clipHandle_t model, int mask,
                                 const vec3_t origin, const vec3_t angles) {
-    (void)trace; (void)start; (void)end; (void)mins; (void)maxs; (void)model; (void)mask;
-    (void)origin; (void)angles; CHECK(0);
+    /* FnQL cm_load.c assigns CONTENTS_BODY to every temporary box. */
+    const int contents = model == TEST_MOVER ? CONTENTS_SOLID : CONTENTS_BODY;
+    (void)mins; (void)maxs; (void)origin; (void)angles;
+    if (model == TEST_MOVER) ++moverTraces;
+    else ++boxTraces;
+    memset(trace,0,sizeof(*trace));
+    trace->fraction = 1;
+    if (mask & contents) {
+        trace->contents = contents;
+        trace->fraction = model == TEST_MOVER ? 0.75f : model == TEST_BODY ? 0.25f : 0.125f;
+    }
+    for (int i = 0; i < 3; ++i) trace->endpos[i] = start[i]+trace->fraction*(end[i]-start[i]);
 }
 static void Reset(void) {
     memset(&cg,0,sizeof(cg)); memset(&cgs,0,sizeof(cgs));
@@ -90,6 +113,79 @@ static void Reset(void) {
     currentCommand = 0; missingCommand = -999; transitions = misses = traces = commandReads = 0;
     cg_showmiss.integer = 1; cg_nopredict.integer = 0; cg_errorDecay.value = 100;
     CG_BuildSolidList();
+}
+static void TraceMasks(void) {
+    const vec3_t start = {0,0,48}, end = {128,0,48}, mins = {-2,-2,-2}, maxs = {2,2,2};
+    const struct { int mask, skip, hit, boxes; float fraction; } cases[] = {
+        { MASK_SOLID, ENTITYNUM_NONE, 2, 0, 0.75f },   /* ragdoll and shell physics */
+        { MASK_PLAYERSOLID & ~CONTENTS_BODY, 0, 2, 0, 0.75f },
+        { MASK_PLAYERSOLID, 0, 1, 1, 0.25f },
+        { MASK_SHOT, 0, 3, 2, 0.125f },
+        { MASK_SHOT, 1, 2, 0, 0.75f },               /* skip self and own turret */
+        { CONTENTS_WATER, 0, ENTITYNUM_NONE, 0, 1.0f }
+    };
+    Reset();
+    snapshot.numEntities = 3;
+    snapshot.entities[0].number = 1;
+    snapshot.entities[0].eType = ET_PLAYER;
+    snapshot.entities[0].solid = 16 | (24 << 8) | ((32 + 32) << 16);
+    snapshot.entities[1].number = 2;
+    snapshot.entities[1].eType = ET_MOVER;
+    snapshot.entities[1].solid = SOLID_BMODEL;
+    snapshot.entities[1].modelindex = TEST_MOVER;
+    snapshot.entities[2].number = 3;
+    snapshot.entities[2].eType = ET_GENERAL;
+    snapshot.entities[2].generic1 = AFTERLIVE_TURRET_MODEL;
+    snapshot.entities[2].otherEntityNum = 1;
+    for (int i = 0; i < snapshot.numEntities; ++i) {
+        centity_t *cent = &cg_entities[snapshot.entities[i].number];
+        cent->currentValid = qtrue;
+        cent->currentState = cent->nextState = snapshot.entities[i];
+    }
+    CG_BuildSolidList();
+    for (int i = 0; i < ARRAY_LEN(cases); ++i) {
+        trace_t trace;
+        tempBoxes = boxTraces = moverTraces = 0;
+        CG_Trace(&trace,start,mins,maxs,end,cases[i].skip,cases[i].mask);
+        CHECK(trace.entityNum == cases[i].hit && trace.fraction == cases[i].fraction);
+        CHECK(tempBoxes == cases[i].boxes && boxTraces == cases[i].boxes);
+        CHECK(moverTraces == 1);
+    }
+
+    // Only skip an unrotated, registered mover outside the entire swept box.
+    {
+        const vec3_t low = {-8,-8,-8}, high = {8,8,8};
+        centity_t *mover = &cg_entities[2];
+        trace_t trace;
+        cgs.numInlineModels = 2;
+        cgs.inlineDrawModel[TEST_MOVER] = 1;
+        CG_SetInlineTraceBounds(TEST_MOVER,low,high);
+        VectorSet(mover->currentState.pos.trBase,64,13,48);
+        moverTraces = 0;
+        CG_Trace(&trace,start,mins,maxs,end,ENTITYNUM_NONE,MASK_SOLID);
+        CHECK(moverTraces == 0 && trace.entityNum == ENTITYNUM_NONE);
+        mover->currentState.pos.trBase[1] = 12;  // box extent plus two units of margin
+        CG_Trace(&trace,end,mins,maxs,start,ENTITYNUM_NONE,MASK_SOLID);
+        CHECK(moverTraces == 1 && trace.entityNum == 2);
+        mover->currentState.pos.trBase[1] = 128;
+        mover->lerpAngles[1] = 45;
+        CG_Trace(&trace,start,mins,maxs,end,ENTITYNUM_NONE,MASK_SOLID);
+        CHECK(moverTraces == 2);
+        mover->lerpAngles[1] = 0;
+        CG_Trace(&trace,start,mins,maxs,end,0,MASK_SOLID);
+        CHECK(moverTraces == 3);
+        CG_Trace(&trace,start,NULL,NULL,end,ENTITYNUM_NONE,MASK_SOLID);
+        CHECK(moverTraces == 4);
+        CG_SetInlineTraceBounds(TEST_MOVER,low,low);
+        CG_Trace(&trace,start,mins,maxs,end,ENTITYNUM_NONE,MASK_SOLID);
+        CHECK(moverTraces == 5);
+        // The existing allsolid exit precedes the second candidate.
+        {
+            const vec3_t inside = {0,0,-8};
+            CG_Trace(&trace,inside,mins,maxs,inside,ENTITYNUM_NONE,MASK_SOLID);
+            CHECK(trace.allsolid && moverTraces == 5);
+        }
+    }
 }
 static void Course(int movementFlags) {
     int i, acknowledgements = 0;
@@ -208,6 +304,7 @@ int main(void) {
     MissingHistory();
     Interpolation();
     Disconnect();
-    puts("Cgame prediction: movement/cache replay, QL corrections, missing history, interpolation and disconnect rules OK");
+    TraceMasks();
+    puts("Cgame prediction: movement/cache replay, QL corrections, missing history, interpolation, disconnect and trace masks OK");
     return 0;
 }

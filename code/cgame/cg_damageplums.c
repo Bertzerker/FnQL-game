@@ -15,17 +15,21 @@ or (at your option) any later version.
 
 /* Retail cgame 0x10001e50 consumes at most sixteen case-insensitive tokens.
  * Weapon IDs are the wire IDs, notably ng/pl/cg = 11/12/13. */
-static qboolean CG_PlumWeaponEnabled(int weapon) {
+static qboolean CG_PlumWeaponEnabled(int weapon, qboolean ability) {
     static const char *const tokens[] = {
         "", "g", "mg", "sg", "gl", "rl", "lg", "rg", "pg", "bfg", "gh", "ng", "pl", "cg", "hmg"
     };
     char *cursor = cg_damagePlum.string;
     int i;
-    if (weapon <= WP_NONE || weapon >= ARRAY_LEN(tokens)) return qfalse;
+    if (weapon < WP_NONE || weapon >= ARRAY_LEN(tokens) || (weapon == WP_NONE && !ability)) return qfalse;
     for (i = 0; i < 16; ++i) {
         const char *token = COM_ParseExt(&cursor, qfalse);
         if (!token[0]) break;
-        if (!Q_stricmp(token, tokens[weapon])) return qtrue;
+        if (weapon == WP_NONE) {
+            /* Fire and acid have no weapon token. Honour existing enabled lists. */
+            for (int w = 1; w < ARRAY_LEN(tokens); ++w)
+                if (!Q_stricmp(token, tokens[w])) return qtrue;
+        } else if (!Q_stricmp(token, tokens[weapon])) return qtrue;
     }
     return qfalse;
 }
@@ -38,12 +42,14 @@ static float CG_PlumRandom(void) {
 
 void CG_DamagePlum(const centity_t *cent) {
     const entityState_t *event = &cent->currentState;
+    const qboolean ability = event->eventParm == AFTERLIVE_ABILITY_PLUM;
     cgDamagePlum_t *plum = NULL;
     int i, damage = event->time;
     /* Retail 0x1001c3cc addresses the snapshot player, including follow mode.
      * 0x1002a0d0 suppresses the world-marker queue for race free spectators. */
     if (!cg.snap || event->clientNum != cg.snap->ps.clientNum ||
-        !CG_PlumWeaponEnabled(event->generic1)) return;
+        !CG_PlumWeaponEnabled(event->generic1, ability)) return;
+    if (ability && (event->otherEntityNum2 < 0 || event->otherEntityNum2 > MAX_CLIENTS)) return;
     if (cgs.gametype == GT_RACE && (cg.snap->ps.eFlags & EF_SPECTATOR) &&
         !(cg.snap->ps.pm_flags & PMF_FOLLOW)) return;
     for (i = 0; i < CG_MAX_DAMAGE_PLUMS; ++i) {
@@ -56,13 +62,16 @@ void CG_DamagePlum(const centity_t *cent) {
     if (!plum) return; /* Full queue drops new text, never overwrites live text. */
     memset(plum, 0, sizeof(*plum));
     plum->active = qtrue;
+    plum->requiresSight = ability;
+    plum->targetNum = ability && event->otherEntityNum2 ? event->otherEntityNum2 - 1 : ENTITYNUM_NONE;
     plum->startedAt = cg.time;
     /* Native bounded formatting also handles INT_MIN (the inherited VM
      * formatter negates signed values and cannot represent that magnitude). */
     snprintf(plum->text, sizeof(plum->text), "%i", damage);
     /* Retail 0x10013660: color thresholds are strict greater-than tests. */
     if (cg_damagePlumColorStyle.integer == 3) {
-        memcpy(plum->color, cg_weaponPlumColors[event->generic1], sizeof(plum->color));
+        if (event->generic1 == WP_NONE) plum->color[0] = plum->color[1] = plum->color[2] = plum->color[3] = 1.0f;
+        else memcpy(plum->color, cg_weaponPlumColors[event->generic1], sizeof(plum->color));
     } else if (cg_damagePlumColorStyle.integer == 2) {
         plum->color[0] = damage > 25 ? 1.0f : 0.25f;
         plum->color[1] = damage > 75 ? 0.0f : damage > 50 ? 0.5f : damage > 25 ? 1.0f : 0.5f;
@@ -75,9 +84,29 @@ void CG_DamagePlum(const centity_t *cent) {
         plum->color[0] = plum->color[3] = 1;
         plum->color[1] = plum->color[2] = 1 - fraction;
     }
-    for (i = 0; i < 3; ++i) plum->origin[i] = cent->lerpOrigin[i] + CG_PlumRandom() * 20 - 10;
+    VectorCopy(cent->lerpOrigin, plum->origin);
+    if (!ability)
+        for (i = 0; i < 3; ++i) plum->origin[i] += CG_PlumRandom() * 20 - 10;
     plum->horizontalSpeed = CG_PlumRandom() * 100 - 50;
     plum->verticalSpeed = -120 - CG_PlumRandom() * 20;
+}
+
+static qboolean CG_PlumPointVisible(const vec3_t point) {
+    trace_t sight;
+    CG_Trace(&sight, cg.refdef.vieworg, vec3_origin, vec3_origin, point, cg.snap->ps.clientNum, MASK_SOLID);
+    return !sight.startsolid && !sight.allsolid && sight.fraction == 1.0f;
+}
+
+static qboolean CG_PlumTargetVisible(int targetNum) {
+    const centity_t *target = &cg_entities[targetNum];
+    vec3_t chest;
+    int anim = target->currentState.legsAnim & ~ANIM_TOGGLEBIT;
+    if (!target->currentValid || target->currentState.eType != ET_PLAYER ||
+        target->currentState.clientNum != targetNum) return qfalse;
+    VectorCopy(target->lerpOrigin, chest);
+    chest[2] += (anim == LEGS_WALKCR || anim == LEGS_IDLECR || anim == LEGS_BACKCR
+                 ? CROUCH_VIEWHEIGHT : DEFAULT_VIEWHEIGHT) * 0.5f;
+    return CG_PlumPointVisible(chest);
 }
 
 void CG_DrawDamagePlums(void) {
@@ -98,7 +127,16 @@ void CG_DrawDamagePlums(void) {
         float seconds, x, y;
         if (!plum->active) continue;
         if (elapsed >= 1000u) { plum->active = qfalse; continue; }
+        if (plum->requiresSight) {
+            if (!cg.snap) continue;
+            // Retire this hit when its victim disappears, even if its impact point is still in view.
+            if (plum->targetNum != ENTITYNUM_NONE && !CG_PlumTargetVisible(plum->targetNum)) {
+                plum->active = qfalse;
+                continue;
+            }
+        }
         if (!trap_R_ProjectPoint(plum->origin, window)) continue;
+        if (plum->requiresSight && !CG_PlumPointVisible(plum->origin)) continue;
         seconds = elapsed * 0.001f;
         x = cg.refdef.x + window[0] + plum->horizontalSpeed * seconds * (cgs.glconfig.vidWidth / 640.0f);
         y = cg.refdef.y + cg.refdef.height - window[1] +

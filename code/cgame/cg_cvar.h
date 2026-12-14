@@ -149,7 +149,7 @@ CG_CVAR( cg_gameInfo4, "cg_gameInfo4", "0", CVAR_ROM, NULL ) // 100775a0
 CG_CVAR( cg_gameInfo5, "cg_gameInfo5", "0", CVAR_ROM, NULL ) // 100775b8
 CG_CVAR( cg_gameInfo6, "cg_gameInfo6", "0", CVAR_ROM, NULL ) // 100775d0
 CG_CVAR( cg_gametype, "cg_gametype", "0", CVAR_ROM, NULL ) // 100775e8
-CG_CVAR_RANGE( cg_gun_x, "cg_gunX", "0", "-10", "10", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_VM_CREATED | CVAR_CLOUD ) // 10077600
+CG_CVAR_RANGE( cg_gun_x, "cg_gunX", "-6", "-10", "10", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_VM_CREATED | CVAR_CLOUD ) // 10077600
 CG_CVAR_RANGE( cg_gun_y, "cg_gunY", "0", "-10", "20", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_VM_CREATED | CVAR_CLOUD ) // 10077618
 CG_CVAR_RANGE( cg_gun_z, "cg_gunZ", "0", "-8", "0", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_VM_CREATED | CVAR_CLOUD ) // 10077630
 CG_CVAR_RANGE( cg_hitBeep, "cg_hitBeep", "2", "0", "3", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_VM_CREATED | CVAR_CLOUD ) // 10077648
@@ -209,7 +209,8 @@ CG_CVAR( cg_screenDamage_Team, "cg_screenDamage_Team", "0x700000C8", CVAR_ARCHIV
 CG_CVAR( cg_screenDamageAlpha, "cg_screenDamageAlpha", "200", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_CLOUD, NULL ) // 10077b58
 CG_CVAR( cg_screenDamageAlpha_Team, "cg_screenDamageAlpha_Team", "200", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_CLOUD, NULL ) // 10077b70
 CG_CVAR_RANGE( cg_selfOnTeamOverlay, "cg_selfOnTeamOverlay", "0", "0", "1", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_VM_CREATED | CVAR_CLOUD ) // 10077b88
-CG_CVAR_RANGE( cg_shadows, "cg_shadows", "1", "0", "1", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_VM_CREATED | CVAR_CLOUD ) // 10077ba0
+// Player shadows: 0 off, 1 ground mark, 2 stencil volume (requires an 8-bit stencil buffer).
+CG_CVAR_RANGE( cg_shadows, "cg_shadows", "1", "0", "2", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_VM_CREATED | CVAR_CLOUD ) // 10077ba0
 CG_CVAR( cg_showmiss, "cg_showmiss", "0", 0, NULL ) // 10077bb8
 CG_CVAR( cg_showVoiceText, "cg_showVoiceText", "0", CVAR_CHEAT, NULL ) // 10077bd0
 CG_CVAR_RANGE( cg_simpleItems, "cg_simpleItems", "0", "0", "1", CVAR_ARCHIVE | CVAR_PROTECTED | CVAR_VM_CREATED | CVAR_CLOUD ) // 10077be8
@@ -263,6 +264,11 @@ CG_CVAR( cg_thirdPerson, "cg_thirdPerson", "0", CVAR_CHEAT, NULL ) // 10078050
 CG_CVAR( cg_thirdPersonAngle, "cg_thirdPersonAngle", "0", CVAR_CHEAT, NULL ) // 10078068
 CG_CVAR( cg_thirdPersonPitch, "cg_thirdPersonPitch", "-1", CVAR_CHEAT, NULL ) // 10078080
 CG_CVAR( cg_thirdPersonRange, "cg_thirdPersonRange", "80", CVAR_CHEAT, NULL ) // 10078098
+CG_CVAR_RANGE( cg_gunScale, "cg_gunScale", "66", "50", "130", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_animCamera, "cg_animCamera", "0", "0", "5", CVAR_CHEAT )
+CG_CVAR( cg_animCameraOffset, "cg_animCameraOffset", "128 0 8", CVAR_CHEAT, NULL )
+CG_CVAR_RANGE( cg_animCameraWorld, "cg_animCameraWorld", "0", "0", "1", CVAR_CHEAT )
+CG_CVAR_RANGE( cg_animCameraFocusZ, "cg_animCameraFocusZ", "5", "-32", "56", CVAR_CHEAT )
 CG_CVAR_RANGE( cg_timescale, "timescale", "1", "0.1", "10", CVAR_VM_CREATED ) // 100780b0
 CG_CVAR( cg_timescaleFadeEnd, "cg_timescaleFadeEnd", "1", 0, NULL ) // 100780c8
 CG_CVAR( cg_timescaleFadeSpeed, "cg_timescaleFadeSpeed", "0", 0, NULL ) // 100780e0
@@ -346,6 +352,15 @@ CG_CVAR( cg_fovAdjust, "cg_fovAdjust", "0", CVAR_ARCHIVE, NULL )
 
 CG_CVAR_RANGE( cg_qcEnemyBright, "cg_qcEnemyBright", "-1", "-1", "1", CVAR_ARCHIVE )
 CG_CVAR_RANGE( cg_qcTeamBright, "cg_qcTeamBright", "-1", "-1", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_afterliveRangerHelmet, "cg_afterliveRangerHelmet", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_afterliveRangerTorso, "cg_afterliveRangerTorso", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_afterliveRangerLegs, "cg_afterliveRangerLegs", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_afterliveRangerMotion, "cg_afterliveRangerMotion", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_afterliveRangerAirDetail, "cg_afterliveRangerAirDetail", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_afterliveEgoLegs, "cg_afterliveEgoLegs", "1", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_afterliveEgoCamera, "cg_afterliveEgoCamera", "1", "0", "1", CVAR_ARCHIVE )
+CG_CVAR( cg_animEyeOffset, "cg_animEyeOffset", "0 0 0", CVAR_CHEAT, NULL )
+CG_CVAR_RANGE( cg_animEyeLookForward, "cg_animEyeLookForward", "24", "0", "24", CVAR_CHEAT )
 CG_CVAR( cg_testLocalCloak, "cg_testLocalCloak", "0", CVAR_CHEAT, NULL )
 CG_CVAR_RANGE( cg_rangerRagdoll, "cg_rangerRagdoll", "1", "0", "2", CVAR_TEMP )
 CG_CVAR_RANGE( cg_visorRagdoll, "cg_visorRagdoll", "1", "0", "2", CVAR_TEMP )
@@ -373,5 +388,38 @@ CG_CVAR( cg_abilityY, "cg_abilityY", "414", CVAR_ARCHIVE, NULL )
 CG_CVAR( cg_abilityScale, "cg_abilityScale", "1", CVAR_ARCHIVE, NULL )
 CG_CVAR( cg_abilityAlign, "cg_abilityAlign", "2", CVAR_ARCHIVE, NULL )
 CG_CVAR( cg_abilityAlpha, "cg_abilityAlpha", "1", CVAR_ARCHIVE, NULL )
+// Multi-layer crosshairs, outlines, and split hit/pickup reactions (cg_crosshair.c).
+// React mode: 0 = static, 1 = hit only, 2 = item pickup only, 3 = both.
+// Outline thickness < 0 on layers 2/3 inherits cg_crosshairOutlineThickness.
+CG_CVAR_RANGE( cg_crosshairOutline, "cg_crosshairOutline", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshairOutlineThickness, "cg_crosshairOutlineThickness", "1.0", "0.0", "8.0", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshairAlpha, "cg_crosshairAlpha", "1.0", "0.0", "1.0", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshairReact, "cg_crosshairReact", "3", "0", "3", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_drawCrosshair2, "cg_drawCrosshair2", "0", "0", "29", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair2Size, "cg_crosshair2Size", "48", "0", "320", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair2Color, "cg_crosshair2Color", "25", "1", "26", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair2Brightness, "cg_crosshair2Brightness", "1.0", "0.0", "1.0", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair2Alpha, "cg_crosshair2Alpha", "1.0", "0.0", "1.0", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair2Health, "cg_crosshair2Health", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair2X, "cg_crosshair2X", "0", "-320", "320", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair2Y, "cg_crosshair2Y", "0", "-240", "240", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair2Outline, "cg_crosshair2Outline", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair2OutlineThickness, "cg_crosshair2OutlineThickness", "-1", "-1", "8.0", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair2React, "cg_crosshair2React", "2", "0", "3", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_drawCrosshair3, "cg_drawCrosshair3", "0", "0", "29", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair3Size, "cg_crosshair3Size", "24", "0", "320", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair3Color, "cg_crosshair3Color", "25", "1", "26", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair3Brightness, "cg_crosshair3Brightness", "1.0", "0.0", "1.0", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair3Alpha, "cg_crosshair3Alpha", "1.0", "0.0", "1.0", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair3Health, "cg_crosshair3Health", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair3X, "cg_crosshair3X", "0", "-320", "320", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair3Y, "cg_crosshair3Y", "0", "-240", "240", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair3Outline, "cg_crosshair3Outline", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair3OutlineThickness, "cg_crosshair3OutlineThickness", "-1", "-1", "8.0", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_crosshair3React, "cg_crosshair3React", "0", "0", "3", CVAR_ARCHIVE )
+// 3D world simple item & flag scaling / 2D flag mode.
+CG_CVAR_RANGE( cg_simpleItemsScale, "cg_simpleItemsScale", "1.0", "0.25", "4.0", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_simpleFlags, "cg_simpleFlags", "0", "0", "1", CVAR_ARCHIVE )
+CG_CVAR_RANGE( cg_flagScale, "cg_flagScale", "1.0", "0.25", "4.0", CVAR_ARCHIVE )
 #undef CG_CVAR
 #undef CG_CVAR_RANGE

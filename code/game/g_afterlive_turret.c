@@ -122,7 +122,7 @@ static void RunTurret( gentity_t *turret ) {
 		VectorCopy( muzzle, event->s.origin2 );
 		turret->s.time2 = level.time + 300;
 		enemy->client->afterliveSentryThreat = turret->s.number;
-		G_Damage( enemy, turret, owner, direction, enemy->client->ps.origin, 8, DAMAGE_NO_KNOCKBACK, MOD_MACHINEGUN );
+		G_Damage( enemy, turret, owner, direction, enemy->client->ps.origin, 8, DAMAGE_NO_KNOCKBACK | DAMAGE_ABILITY_PLUM, MOD_MACHINEGUN );
 		G_LogPrintf( "AfterliveTurret: %i shot %i\n", owner->s.number, enemy->s.number );
 	}
 }

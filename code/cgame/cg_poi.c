@@ -203,6 +203,11 @@ void CG_ItemObjectiveMarkers(const centity_t *cent, const gitem_t *item) {
     }
     if (!shader || !color) return;
     CG_WorldMarkerWidths(1, &world, &least);
+    {
+        float flagScale = CG_ClampWorldIconScale(cg_flagScale.value);
+        world *= flagScale;
+        least *= flagScale;
+    }
     VectorCopy(cent->lerpOrigin, point);
     point[2] += 64;
     CG_AddFrameMarker(point, world, least, color, shader);
@@ -215,6 +220,11 @@ static void CG_ObjectiveMarker(int slot, const vec4_t color, qhandle_t shader) {
      * skips it until the base has been seen. */
     if (!shader || !cg.objectiveBaseSeen[slot]) return;
     CG_WorldMarkerWidths(1, &world, &least);
+    {
+        float flagScale = CG_ClampWorldIconScale(cg_flagScale.value);
+        world *= flagScale;
+        least *= flagScale;
+    }
     VectorCopy(cg.objectiveBases[slot], point);
     point[2] += 64;
     CG_AddFrameMarker(point, world, least, color, shader);

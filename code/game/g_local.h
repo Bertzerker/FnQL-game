@@ -528,7 +528,8 @@ struct gclient_s {
 	afterliveClassId_t afterliveHudClass;
 	int afterliveHudReadyTime, afterliveHudCharges;
 	int afterliveAcidRemaining, afterliveAcidNext;
-	int afterliveAcidPulseUntil[MAX_CLIENTS];
+	int afterlivePoisonUntil, afterlivePoisonNextTick;
+	int afterlivePoisonOwner, afterlivePoisonOwnerTime;
 	int afterliveSightNext;
 	int afterliveReconUntil;
 	int afterliveGrenadesSpent;
@@ -547,7 +548,7 @@ struct gclient_s {
 	qboolean afterliveSlideActive;
 	vec3_t afterliveTrailLastPoint;
 	gentity_t *afterliveFlames[AFTERLIVE_FLAME_COUNT];
-	int afterliveFlameLaunchAt;
+	int afterliveFlameLaunchAt, afterliveFlameMergeAt;
 	int afterliveBurnUntil, afterliveBurnNextTick, afterliveBurnSent;
 	int afterliveBurnOwner, afterliveBurnOwnerTime;
 	int afterliveTemperRemainder;
@@ -732,6 +733,9 @@ typedef struct {
 	int			frameStartTime;
 
 	pmoveSettings_t	pmoveSettings;	// from the pmove_* cvars; see G_UpdatePmoveSettings
+	// Bot duty at fixed Domination point B. Slot numbers are stored plus one.
+	gentity_t *domGuardPoint;
+	int domGuardTeam, domGuardSlot, domReliefSlot, domReliefTime;
 } level_locals_t;
 
 
@@ -839,7 +843,7 @@ const char *BuildShaderStateConfig( void );
 qboolean CanDamage (gentity_t *targ, vec3_t origin);
 int G_HitTier( int damage );
 int G_WeaponForMod( int mod );
-void G_DamagePlum( gentity_t *attacker, const vec3_t origin, int damage, int weapon );
+gentity_t *G_DamagePlum( gentity_t *attacker, const vec3_t origin, int damage, int weapon );
 void G_Damage (gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_t dir, vec3_t point, int damage, int dflags, int mod);
 qboolean G_RadiusDamage( const vec3_t origin, gentity_t *inflictor, gentity_t *ignore, const trace_t *trace, const vec3_t dir );
 qboolean G_RadiusDamageThroughSurface( const vec3_t origin, gentity_t *inflictor, gentity_t *ignore,
@@ -865,6 +869,7 @@ void TossClientCubes( gentity_t *self );
 #define DAMAGE_NO_PROTECTION		0x00000008  // armor, shields, invulnerability, and godmode have no effect
 #ifdef MISSIONPACK
 #define DAMAGE_NO_TEAM_PROTECTION	0x00000010  // armor, shields, invulnerability, and godmode have no effect
+#define DAMAGE_ABILITY_PLUM			0x00000020  // Show ability damage only with line of sight.
 #endif
 
 //
@@ -877,6 +882,7 @@ void G_UpdateAfterliveRecon( gentity_t *ent );
 
 // g_warpath.c
 qboolean G_WarpathActive( void );
+qboolean G_WarpathEscortEntry( const gentity_t *point, const vec3_t previousGoal, const vec3_t origin, vec3_t entry );
 void G_InitWarpath( void );
 void G_RunWarpath( void );
 int G_WarpathScaleDamage( gentity_t *targ, gentity_t *attacker, int damage );
@@ -916,7 +922,7 @@ void G_RunAfterliveFlame( gentity_t *ball );
 void G_ExpireAfterliveFlame( gentity_t *ball );
 void G_RunAfterliveFire( gentity_t *fire );
 void G_AfterliveCharring( gentity_t *target, gentity_t *attacker, int mod );
-void G_AfterliveExtinguish( gentity_t *ent );
+void G_AfterliveCleanse( gentity_t *ent );
 qboolean G_AfterliveFireBlocksDamage( const gentity_t *targ, int mod );
 void G_AfterliveInjectCommand( gentity_t *ent, qboolean statusOnly );
 void G_AfterliveInjectSpeed( gentity_t *ent );
@@ -1095,7 +1101,7 @@ int G_QCLoopIndex( const char *cue );
 int G_QCPlayerLoop( gentity_t *ent );
 afterliveClassId_t G_QCClassForModel( const char *model );
 void G_QCSpawnChampion( gentity_t *ent, const char *userinfo );
-void G_QCDisplayModel( const gclient_t *client, char *model, int modelSize, char *headModel, int headSize );
+void G_QCDisplayModel( gclient_t *client, char *model, int modelSize, char *headModel, int headSize );
 void G_QCPlayerDied( gentity_t *self );
 qboolean G_QCSpawnFiltered( void );
 void G_QCFinishItemSpawns( void );
@@ -1210,7 +1216,7 @@ void G_WriteSessionData( void );
 
 void G_InitSessionData( gclient_t *client, const char *team, qboolean isBot );
 int G_ClientPrivilege( int clientNum );
-qboolean G_CanAddBot( int clientNum );
+qboolean G_VerifiedSteamPlayer( int clientNum );
 char *ConcatArgs( int start );
 void G_ShuffleTeams( void );
 void G_RespawnForShuffle( gentity_t *ent );

@@ -416,7 +416,8 @@ static void DomAutoPlacePoints( int target, int radius ) {
 		const gentity_t *e = &g_entities[i];
 		if ( !e->inuse || !e->classname ) continue;
 		if ( !Q_stricmp(e->classname, "info_player_deathmatch") || DomStartsWith(e->classname, "team_CTF_") ) {
-			VectorCopy(e->s.origin, spawns[spawnCount++]);
+			VectorCopy(e->s.origin, spawns[spawnCount]);
+			spawnCount++;
 		}
 	}
 	for ( i = MAX_CLIENTS; i < level.num_entities && anchorCount < ARRAY_LEN(anchors); ++i ) {
@@ -494,7 +495,8 @@ static void DomAutoPlacePoints( int target, int radius ) {
 	}
 
 	for ( i = 0; i < level.domPointCount; ++i ) {
-		VectorCopy(level.domPoints[i]->r.currentOrigin, chosen[chosenCount++]);
+		VectorCopy(level.domPoints[i]->r.currentOrigin, chosen[chosenCount]);
+		chosenCount++;
 	}
 	while ( level.domPointCount < target && level.domPointCount < ARRAY_LEN(level.domPoints) ) {
 		int best = -1;
@@ -516,7 +518,8 @@ static void DomAutoPlacePoints( int target, int radius ) {
 			}
 		}
 		if ( best < 0 || bestScore < 0.0f ) break;
-		VectorCopy(anchors[best].origin, chosen[chosenCount++]);
+		VectorCopy(anchors[best].origin, chosen[chosenCount]);
+		chosenCount++;
 		DomSpawnPointAt(anchors[best].origin, radius, level.domPointCount + 1, DomPlace, nextTick);
 	}
 }

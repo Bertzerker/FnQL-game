@@ -40,6 +40,7 @@
 
 //goal flag, see be_ai_goal.h for the other GFL_*
 #define GFL_AIR			128
+#define GFL_WARPATH_SUPPLY	256
 
 int numnodeswitches;
 char nodeswitch[MAX_NODESWITCHES+1][144];
@@ -165,6 +166,107 @@ int BotGoForAir(bot_state_t *bs, int tfl, bot_goal_t *ltg, float range) {
 	return qfalse;
 }
 
+static const gentity_t *BotControlPoint( const bot_goal_t *goal ) {
+	int i;
+	if ( gametype != GT_DOMINATION || !goal ) return NULL;
+	for ( i = 0; i < level.domPointCount; ++i ) {
+		const gentity_t *pt = level.domPoints[i];
+		if ( pt && pt->inuse && pt->s.number == goal->entitynum ) return pt;
+	}
+	return NULL;
+}
+
+const gentity_t *BotContestedDefensePoint( bot_state_t *bs ) {
+	const gentity_t *pt;
+	if ( bs->ltgtype != LTG_DEFENDKEYAREA || G_WarpathActive() ) return NULL;
+	pt = BotControlPoint(&bs->teamgoal);
+	if ( !pt || pt->s.modelindex2 != BotTeam(bs) || !pt->s.weapon ) return NULL;
+	return DistanceSquared(bs->origin, pt->r.currentOrigin) <= Square(pt->count * 2.0f) ? pt : NULL;
+}
+
+static qboolean BotEscortingThroughPortal( const bot_state_t *bs, const gentity_t *pt, vec3_t entry ) {
+	return pt && bs->ltgtype == LTG_DEFENDKEYAREA && bs->teamgoal.entitynum == pt->s.number &&
+		G_WarpathEscortEntry(pt, bs->teamgoal.origin, bs->origin, entry);
+}
+
+static qboolean BotHoldingPoint( const bot_state_t *bs, const bot_goal_t *goal ) {
+	const gentity_t *pt = BotControlPoint( goal );
+	return pt && DistanceSquared( bs->origin, pt->r.currentOrigin ) <= Square( pt->count * 0.6f ) &&
+		!BotEscortingThroughPortal(bs, pt, NULL);
+}
+
+static qboolean BotHasPostDuty(const bot_state_t *bs) {
+	return bs->client + 1 == level.domGuardSlot || bs->client + 1 == level.domReliefSlot;
+}
+
+void BotGuardMovement(bot_state_t *bs, bot_input_t *input) {
+	const gentity_t *pt = level.domGuardPoint;
+	vec3_t toCenter, predicted;
+	if (!pt || bs->client + 1 != level.domGuardSlot) return;
+	if (bs->inventory[INVENTORY_TELEPORTER]) input->actionflags &= ~ACTION_USE;
+	const gentity_t *guard = &g_entities[bs->client];
+	VectorSubtract(pt->r.currentOrigin, guard->r.currentOrigin, toCenter);
+	if (VectorLengthSquared(toCenter) > Square(pt->count)) return; // route back using AAS
+	VectorMA(toCenter, -0.18f, guard->client->ps.velocity, predicted);
+	if (VectorLengthSquared(predicted) < Square(0.65f * pt->count)) return;
+	// Brake before the edge even if a combat or item node still has a movement command.
+	input->actionflags &= ~(ACTION_MOVEFORWARD | ACTION_MOVEBACK | ACTION_MOVELEFT |
+		ACTION_MOVERIGHT | ACTION_JUMP | ACTION_DELAYEDJUMP);
+	VectorSet(input->dir, toCenter[0], toCenter[1], 0);
+	VectorNormalize(input->dir);
+	input->speed = 300;
+}
+
+static qboolean BotCanTakeWarpathSupply( const bot_state_t *bs, const gentity_t *ent ) {
+	return ent->inuse && ent->item && ent->s.eType == ET_ITEM && (ent->r.contents & CONTENTS_TRIGGER) &&
+		!(ent->s.eFlags & EF_NODRAW) && (ent->item->giType == IT_ARMOR ||
+		(ent->item->giType == IT_HEALTH && ent->item->giTag == HEALTH_TIER_MEGA)) &&
+		BG_CanItemBeGrabbed(g_gametype.integer, &ent->s, &level.clients[bs->client].ps, level.time,
+			level.warmupTime, armor_tiered.integer, g_weaponRespawn.integer);
+}
+
+// Consider the round trip, so a nearby pickup on another floor or beyond a
+// one-way teleporter cannot pull an escort away for the rest of the lap.
+static qboolean BotWarpathSupplyGoal( bot_state_t *bs, const bot_goal_t *point, int tfl ) {
+	int nearby[MAX_GENTITIES], count, i, direct, bestValue = 0;
+	bot_goal_t best = {0};
+	vec3_t mins, maxs;
+	const gentity_t *pt = BotControlPoint(point);
+	if ( !pt || (pt->s.weapon && DistanceSquared(bs->origin,pt->r.currentOrigin) <= Square(pt->count)) )
+		return qfalse;
+	direct = trap_AAS_AreaTravelTimeToGoalArea(bs->areanum, bs->origin, point->areanum, tfl);
+	if ( !direct ) return qfalse;
+	for ( i=0; i<3; ++i ) {
+		mins[i] = bs->origin[i]-640;
+		maxs[i] = bs->origin[i]+640;
+	}
+	count = trap_EntitiesInBox(mins,maxs,nearby,MAX_GENTITIES);
+	for ( i=0; i<count; ++i ) {
+		gentity_t *item = &g_entities[nearby[i]];
+		int area, outbound, back, detour, value;
+		if ( !BotCanTakeWarpathSupply(bs,item) ) continue;
+		area = BotPointAreaNum(item->r.currentOrigin);
+		if ( !area ) continue;
+		outbound = trap_AAS_AreaTravelTimeToGoalArea(bs->areanum,bs->origin,area,tfl);
+		if ( outbound <= 0 || outbound > 300 ) continue;
+		back = trap_AAS_AreaTravelTimeToGoalArea(area,item->r.currentOrigin,point->areanum,tfl);
+		detour = outbound + back - direct;
+		if ( !back || detour > 320 ) continue;
+		value = 1000 * item->item->quantity / (50 + outbound + (detour > 0 ? detour : 0));
+		if ( value <= bestValue ) continue;
+		bestValue = value;
+		best.entitynum = item->s.number;
+		best.areanum = area;
+		best.flags = GFL_WARPATH_SUPPLY;
+		VectorCopy(item->r.currentOrigin,best.origin);
+		VectorCopy(item->r.mins,best.mins);
+		VectorCopy(item->r.maxs,best.maxs);
+	}
+	if ( !bestValue ) return qfalse;
+	trap_BotPushGoal(bs->gs,&best);
+	return qtrue;
+}
+
 /*
 ==================
 BotNearbyGoal
@@ -175,6 +277,7 @@ int BotNearbyGoal(bot_state_t *bs, int tfl, bot_goal_t *ltg, float range) {
 
 	//check if the bot should go for air
 	if (BotGoForAir(bs, tfl, ltg, range)) return qtrue;
+	if (BotHasPostDuty(bs)) return qfalse;
 	// if the bot carries a flag in CTF or Attack & Defend (retail qagamex86
 	// 0x10008a12 tests only those modes)
 	if ((gametype == GT_CTF || gametype == GT_ATTACK_DEFEND) &&
@@ -185,18 +288,11 @@ int BotNearbyGoal(bot_state_t *bs, int tfl, bot_goal_t *ltg, float range) {
 			//make the range really small
 			range = 50;
 		}
-	} else if (gametype == GT_DOMINATION && !G_WarpathActive()) {
-		int team = BotTeam(bs);
-		int i;
-		for (i = 0; i < level.domPointCount; ++i) {
-			const gentity_t *pt = level.domPoints[i];
-			float rad = pt && pt->count > 0 ? (float)pt->count : 128.0f;
-			if (pt && pt->inuse && (pt->s.modelindex2 != team || pt->s.weapon != 0)
-				&& DistanceSquared(bs->origin, pt->r.currentOrigin) <= Square(rad + 32.0f)) {
-				range = 48;
-				break;
-			}
-		}
+	} else if ( BotControlPoint(ltg) ) {
+		if ( BotEscortingThroughPortal(bs, BotControlPoint(ltg), NULL) ) return qfalse;
+		if ( G_WarpathActive() && BotWarpathSupplyGoal(bs,ltg,tfl) ) return qtrue;
+		if ( BotHoldingPoint(bs, ltg) ) return qfalse;
+		if ( range > 48 ) range = 48;
 	}
 	//
 	ret = trap_BotChooseNBGItem(bs->gs, bs->origin, bs->inventory, tfl, ltg, range);
@@ -219,6 +315,9 @@ BotReachedGoal
 ==================
 */
 int BotReachedGoal(bot_state_t *bs, bot_goal_t *goal) {
+	if ( goal->flags & GFL_WARPATH_SUPPLY )
+		return !BotCanTakeWarpathSupply(bs,&g_entities[goal->entitynum]) ||
+			BotEscortingThroughPortal(bs,BotControlPoint(&bs->teamgoal),NULL);
 	if (goal->flags & GFL_ITEM) {
 		//if touching the goal
 		if (trap_BotTouchingGoal(bs->origin, goal)) {
@@ -402,40 +501,158 @@ we could also create a seperate AI node for every long term goal type
 however this saves us a lot of code
 ==================
 */
-static int BotDominationArea( const vec3_t origin ) {
-	static const float offsets[5][3] = {
-		{ 0, 0, 24 }, { 24, 0, 24 }, { -24, 0, 24 }, { 0, 24, 24 }, { 0, -24, 24 }
+static int BotDominationTravel( bot_state_t *bs, const gentity_t *pt, int tfl, bot_goal_t *goal ) {
+	static const vec3_t offsets[] = {
+		{0,0,0}, {0,0,1}, {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,-1}
 	};
-	int area = BotPointAreaNum( (float *)origin );
 	int i;
-	if ( area && trap_AAS_AreaReachability( area ) ) return area;
-	for ( i = 0; i < ARRAY_LEN( offsets ); ++i ) {
-		vec3_t probe;
-		VectorAdd( origin, offsets[i], probe );
-		area = BotPointAreaNum( probe );
-		if ( area && trap_AAS_AreaReachability( area ) ) return area;
+	for ( i = 0; i < ARRAY_LEN(offsets); ++i ) {
+		int time;
+		VectorMA(pt->r.currentOrigin, fminf(pt->count * 0.5f, 48.0f), offsets[i], goal->origin);
+		goal->areanum = BotPointAreaNum(goal->origin);
+		if ( !goal->areanum || !trap_AAS_AreaReachability(goal->areanum) ) continue;
+		time = trap_AAS_AreaTravelTimeToGoalArea(bs->areanum, bs->origin, goal->areanum, tfl);
+		if ( time > 0 ) return time;
 	}
 	return 0;
+}
+
+static qboolean DomPostPlayer(int slot, int team) {
+	const gentity_t *p = &g_entities[slot];
+	return p->inuse && p->client && p->client->pers.connected == CON_CONNECTED &&
+		p->client->sess.sessionTeam == team && p->health > 0;
+}
+
+static qboolean DomInside(const gentity_t *pt, int slot) {
+	return DistanceSquared(g_entities[slot].r.currentOrigin, pt->r.currentOrigin) <= Square(pt->count);
+}
+
+static qboolean BotIsLastOuterGuard(int slot, int team) {
+	for (int i = 0; i < level.domPointCount; ++i) {
+		const gentity_t *pt = level.domPoints[i];
+		if (!pt || pt == level.domGuardPoint || pt->s.modelindex2 != team || !DomInside(pt, slot)) continue;
+		for (int j = 0; j < level.maxclients; ++j)
+			if (j != slot && DomPostPlayer(j, team) && DomInside(pt, j)) return qfalse;
+		return qtrue;
+	}
+	return qfalse;
+}
+
+void BotUpdateDominationPost(void) {
+	extern bot_state_t *botstates[MAX_CLIENTS];
+	gentity_t *pt = NULL;
+	if (gametype == GT_DOMINATION && level.domPointCount == 3 && !G_WarpathActive()) {
+		for (int i = 0; i < level.domPointCount; ++i) {
+			gentity_t *p = level.domPoints[i];
+			if (p && p->inuse && p->s.powerups == 2) pt = p;
+		}
+	}
+	int team = pt ? pt->s.modelindex2 : TEAM_FREE;
+	if (pt != level.domGuardPoint || team != level.domGuardTeam) {
+		level.domGuardSlot = level.domReliefSlot = 0;
+		level.domGuardPoint = pt;
+		level.domGuardTeam = team;
+	}
+	if (team != TEAM_RED && team != TEAM_BLUE) return;
+	int guard = level.domGuardSlot - 1, relief = level.domReliefSlot - 1;
+	if (guard >= 0 && (!DomPostPlayer(guard, team) || !(g_entities[guard].r.svFlags & SVF_BOT))) {
+		guard = -1;
+		level.domGuardSlot = level.domReliefSlot = 0;
+	}
+	if (guard < 0 || !DomInside(pt, guard)) {
+		for (int i = 0; i < level.maxclients; ++i) {
+			if (!DomPostPlayer(i, team) || !(g_entities[i].r.svFlags & SVF_BOT) || !DomInside(pt, i)) continue;
+			level.domGuardSlot = i + 1;
+			level.domReliefSlot = 0;
+			level.domReliefTime = level.time + 12000;
+			return;
+		}
+		if (guard < 0) return;
+	}
+	if (relief >= 0 && DomPostPlayer(relief, team) && (g_entities[relief].r.svFlags & SVF_BOT)) {
+		// Transfer once, before either bot thinks, with the replacement physically on post.
+		if (DistanceSquared(g_entities[relief].r.currentOrigin, pt->r.currentOrigin) <= Square(pt->count * 0.65f)) {
+			level.domGuardSlot = relief + 1;
+			level.domReliefSlot = 0;
+			level.domReliefTime = level.time + 12000;
+			return;
+		}
+	} else {
+		level.domReliefSlot = 0;
+	}
+	if (level.time < level.domReliefTime) return;
+	int bestTravel = 0;
+	level.domReliefSlot = 0;
+	for (int i = 0; i < level.maxclients; ++i) {
+		if (i == guard || !DomPostPlayer(i, team) || !botstates[i] || !botstates[i]->inuse ||
+			BotIsLastOuterGuard(i, team)) continue;
+		bot_goal_t goal = {0};
+		int travel = BotDominationTravel(botstates[i], pt, TFL_DEFAULT, &goal);
+		if (travel > 0 && (!bestTravel || travel < bestTravel)) {
+			bestTravel = travel;
+			level.domReliefSlot = i + 1;
+		}
+	}
+	level.domReliefTime = level.time + (bestTravel ? 6000 : 1000);
 }
 
 static int BotDominationLongTermGoal( bot_state_t *bs, int tfl, bot_goal_t *goal ) {
 	extern bot_state_t *botstates[MAX_CLIENTS];
 	int team = BotTeam( bs );
-	int bestIdx = -1, bestArea = 0, i, c;
+	int i, c;
 	float bestScore = -1e9f;
-	qboolean capturingOnBest = qfalse;
 	const gentity_t *bestPt = NULL;
+	int owned = 0;
+	qboolean needSecondPoint = qfalse;
+	const gentity_t *middle = NULL, *holding = NULL;
 
 	if ( (team != TEAM_RED && team != TEAM_BLUE) || level.domPointCount <= 0 ) {
 		return BotGetItemLongTermGoal( bs, tfl, goal );
 	}
+	if ( level.domPointCount == 3 && !G_WarpathActive() ) {
+		float longestSide = 0.0f;
+		for ( i = 0; i < level.domPointCount; ++i ) {
+			const gentity_t *pt = level.domPoints[i];
+			const gentity_t *a = level.domPoints[(i+1)%3], *b = level.domPoints[(i+2)%3];
+			if ( !pt || !pt->inuse || !a || !a->inuse || !b || !b->inuse ) continue;
+			// The point between the two outer rooms is opposite their longest span.
+			float span = DistanceSquared(a->r.currentOrigin, b->r.currentOrigin);
+			if ( span > longestSide ) {
+				longestSide = span;
+				middle = pt;
+			}
+			if ( pt->s.modelindex2 == team ) {
+				owned++;
+				if ( DistanceSquared(bs->origin, pt->r.currentOrigin) <= Square(pt->count) ) holding = pt;
+			}
+		}
+		needSecondPoint = owned == 1;
+	}
 	for ( i = 0; i < level.domPointCount; ++i ) {
 		const gentity_t *pt = level.domPoints[i];
-		int area, teammatesHere = 0, tt;
+		bot_goal_t candidate = {0};
+		int teammatesHere = 0, inside = 0, tt;
 		float rad, dist2, score;
+		qboolean threatened;
 		if ( !pt || !pt->inuse ) continue;
-		area = BotDominationArea( pt->r.currentOrigin );
-		if ( !area ) continue;
+		if ( BotHasPostDuty(bs) && pt != level.domGuardPoint ) continue;
+		// Finish the short approach to the actual trigger before retargeting its exit.
+		if ( BotEscortingThroughPortal(bs, pt, candidate.origin) ) {
+			candidate.areanum = BotPointAreaNum(candidate.origin);
+			if ( candidate.areanum ) {
+				candidate.entitynum = pt->s.number;
+				VectorSet(candidate.mins, -8, -8, -8);
+				VectorSet(candidate.maxs, 8, 8, 8);
+				bs->teamgoal = *goal = candidate;
+				return qtrue;
+			}
+		}
+		tt = BotDominationTravel(bs, pt, tfl, &candidate);
+		if ( !tt ) {
+			if ( !BotHasPostDuty(bs) || !DomInside(pt, bs->client) ) continue;
+			VectorCopy(bs->origin, candidate.origin);
+			candidate.areanum = bs->areanum;
+		}
 		rad = pt->count > 0 ? (float)pt->count : 128.0f;
 		dist2 = DistanceSquared( bs->origin, pt->r.currentOrigin );
 
@@ -443,6 +660,7 @@ static int BotDominationLongTermGoal( bot_state_t *bs, int tfl, bot_goal_t *goal
 			const gentity_t *mate = &g_entities[c];
 			if ( c == bs->client || !mate->inuse || !mate->client || mate->health <= 0 ) continue;
 			if ( mate->client->sess.sessionTeam != team ) continue;
+			if ( DistanceSquared(mate->r.currentOrigin, pt->r.currentOrigin) <= Square(rad) ) inside++;
 			if ( DistanceSquared( mate->r.currentOrigin, pt->r.currentOrigin ) <= Square( rad + 48.0f )
 				|| ( botstates[c] && botstates[c]->inuse && botstates[c]->ltgtype == LTG_DEFENDKEYAREA
 					&& botstates[c]->teamgoal.entitynum == pt->s.number ) ) {
@@ -450,14 +668,15 @@ static int BotDominationLongTermGoal( bot_state_t *bs, int tfl, bot_goal_t *goal
 			}
 		}
 
+		threatened = pt->s.weapon != 0 || (pt->s.otherEntityNum2 && pt->s.generic1 < 100);
 		if ( pt->s.modelindex2 == TEAM_FREE ) {
 			score = 220.0f;
 		} else if ( pt->s.modelindex2 != team ) {
 			score = 190.0f;
-		} else if ( pt->s.weapon != 0 ) {
-			score = 240.0f;
+		} else if ( threatened ) {
+			score = 310.0f;
 		} else {
-			score = 45.0f;
+			score = 125.0f;
 		}
 		if ( pt->s.modelindex2 != team && pt->s.eventParm == team ) {
 			score += pt->s.generic1 * 1.2f;
@@ -465,32 +684,54 @@ static int BotDominationLongTermGoal( bot_state_t *bs, int tfl, bot_goal_t *goal
 		if ( pt->s.modelindex2 != team && dist2 <= Square( rad + 40.0f ) ) {
 			score += 95.0f;
 		}
-		score -= teammatesHere * 95.0f;
+		if ( pt->s.modelindex2 == team && !G_WarpathActive() ) {
+			// A bot still travelling to the point cannot relieve its last guard.
+			if ( !inside ) {
+				if ( dist2 <= Square(rad) ||
+					(bs->ltgtype == LTG_DEFENDKEYAREA && bs->teamgoal.entitynum == pt->s.number &&
+					 dist2 <= Square(rad + 96.0f)) ) {
+					score += 155.0f;
+				} else if ( !teammatesHere ) {
+					// Prefer a short rotation to an empty friendly point over a distant attack.
+					score += 95.0f;
+				}
+			}
+			// Send help to a contested point even while another bot is en route.
+			score -= inside * (threatened ? 45.0f : 95.0f);
+			score -= (teammatesHere - inside) * (needSecondPoint ? 70.0f : 25.0f);
+		} else {
+			score -= teammatesHere * 95.0f;
+			// With one point held, let a second attacker support a teammate already
+			// fighting inside an enemy point. A third still covers another goal.
+			if ( needSecondPoint && inside == 1 && teammatesHere == 1 ) score += 100.0f;
+		}
 		if ( !teammatesHere && ( bs->client % level.domPointCount ) == i ) {
 			score += 22.0f;
 		}
-		tt = trap_AAS_AreaTravelTimeToGoalArea( bs->areanum, bs->origin, area, tfl );
-		score -= tt > 0 ? tt * 0.12f : sqrtf( dist2 ) * 0.04f;
+		// Commit one free bot to the middle. An outer guard keeps its post;
+		// a second free bot can reinforce an actual fight in the middle.
+		if ( pt == middle && (!holding || holding == pt) ) {
+			if ( !teammatesHere ) score += 165.0f;
+			else if ( teammatesHere == 1 && inside && threatened ) score += 95.0f;
+		}
+		if ( bs->ltgtype == LTG_DEFENDKEYAREA && bs->teamgoal.entitynum == pt->s.number ) score += 30.0f;
+		score -= tt * 0.12f;
 		if ( score > bestScore ) {
 			bestScore = score;
-			bestIdx = i;
-			bestArea = area;
+			*goal = candidate;
 			bestPt = pt;
 		}
 	}
-	if ( bestIdx < 0 || !bestPt ) {
+	if ( !bestPt ) {
+		bs->ltgtype = 0;
 		return BotGetItemLongTermGoal( bs, tfl, goal );
 	}
-	capturingOnBest = (bestPt->s.modelindex2 != team || bestPt->s.weapon != 0)
-		&& DistanceSquared( bs->origin, bestPt->r.currentOrigin ) <= Square( (bestPt->count > 0 ? bestPt->count : 128.0f) + 40.0f );
-	if ( !capturingOnBest && BotFeelingBad( bs ) > 55 ) {
+	if ( !BotHasPostDuty(bs) && bs->inventory[INVENTORY_HEALTH] < 40 && DistanceSquared(bs->origin, bestPt->r.currentOrigin) > Square(bestPt->count) ) {
+		bs->ltgtype = 0;
 		return BotGetItemLongTermGoal( bs, tfl, goal );
 	}
 
-	memset( goal, 0, sizeof( *goal ) );
 	goal->entitynum = bestPt->s.number;
-	goal->areanum = bestArea;
-	VectorCopy( bestPt->r.currentOrigin, goal->origin );
 	VectorSet( goal->mins, -24, -24, -16 );
 	VectorSet( goal->maxs, 24, 24, 32 );
 	bs->teamgoal = *goal;
@@ -499,10 +740,6 @@ static int BotDominationLongTermGoal( bot_state_t *bs, int tfl, bot_goal_t *goal
 	bs->ordered = qfalse;
 	bs->teamgoal_time = FloatTime() + 10.0f;
 
-	// Hold inside unowned/contested zone until capture completes
-	if ( capturingOnBest && DistanceSquared( bs->origin, bestPt->r.currentOrigin ) <= Square( 52.0f ) ) {
-		trap_BotResetAvoidReach( bs->ms );
-	}
 	return qtrue;
 }
 
@@ -519,7 +756,7 @@ int BotGetLongTermGoal(bot_state_t *bs, int tfl, int retreat, bot_goal_t *goal) 
 	if (gametype == GT_CLAN_ARENA || gametype == GT_RED_ROVER) {
 		return BotGetHuntLongTermGoal(bs, goal);
 	}
-	if (gametype == GT_DOMINATION && !G_WarpathActive() && !retreat) {
+	if (gametype == GT_DOMINATION) {
 		return BotDominationLongTermGoal(bs, tfl, goal);
 	}
 
@@ -1250,7 +1487,7 @@ int BotLongTermGoal(bot_state_t *bs, int tfl, int retreat, bot_goal_t *goal) {
 	//FIXME: also have air long term goals?
 	//
 	//if the bot is leading someone and not retreating
-	if (bs->lead_time > 0 && !retreat) {
+	if (bs->lead_time > 0 && !retreat && !BotHasPostDuty(bs)) {
 		if (bs->lead_time < FloatTime()) {
 			BotAI_BotInitialChat(bs, "lead_stop", EasyClientName(bs->lead_teammate, teammate, sizeof(teammate)), NULL);
 			trap_BotEnterChat(bs->cs, bs->teammate, CHAT_TELL);
@@ -2079,7 +2316,7 @@ int AINode_Seek_LTG(bot_state_t *bs)
 	if (bs->check_time < FloatTime()) {
 		bs->check_time = FloatTime() + 0.5;
 		//check if the bot wants to camp
-		BotWantsToCamp(bs);
+		if (!BotControlPoint(&goal)) BotWantsToCamp(bs);
 		//
 		if (bs->ltgtype == LTG_DEFENDKEYAREA) range = 400;
 		else range = 150;
@@ -2113,6 +2350,15 @@ int AINode_Seek_LTG(bot_state_t *bs)
 			AIEnter_Seek_NBG(bs, "ltg seek: nbg");
 			return qfalse;
 		}
+	}
+	if (BotHoldingPoint(bs, &goal)) {
+		// Stationary guards look down other open approaches between fights.
+		if (!G_WarpathActive() && !(bs->flags & BFL_IDEALVIEWSET) && random() < bs->thinktime * 0.8f) {
+			BotRoamGoal(bs, target);
+			VectorSubtract(target, bs->eye, dir);
+			vectoangles(dir, bs->ideal_viewangles);
+		}
+		return qtrue;
 	}
 	//predict obstacles
 	if (BotAIPredictObstacles(bs, &goal))
@@ -2667,6 +2913,20 @@ int AINode_Battle_Retreat(bot_state_t *bs) {
 			AIEnter_Battle_NBG(bs, "battle retreat: nbg");
 			return qfalse;
 		}
+	}
+	if ( BotHoldingPoint(bs, &goal) ) {
+		const gentity_t *pt = BotControlPoint(&goal);
+		BotChooseWeapon(bs);
+		// Dodge in the inner part of an owned point. Outside it the usual
+		// approach takes over, so one attacker cannot lure the guard away.
+		if ( !G_WarpathActive() && pt->s.modelindex2 == BotTeam(bs) &&
+			bs->enemyvisible_time == FloatTime() &&
+			DistanceSquared(g_entities[bs->enemy].r.currentOrigin, pt->r.currentOrigin) <= Square(pt->count) ) {
+			BotAttackMove(bs, bs->tfl);
+		}
+		BotAimAtEnemy(bs);
+		BotCheckAttack(bs);
+		return qtrue;
 	}
 	//initialize the movement state
 	BotSetupForMovement(bs);

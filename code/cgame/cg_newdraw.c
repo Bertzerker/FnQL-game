@@ -1016,14 +1016,8 @@ static void CG_DrawGameStatus(rectDef_t *rect, float scale, vec4_t color, qhandl
 }
 
 /* Retail table 0x10079028 ("Unknown Gametype" past the end). */
-const char *CG_GameTypeString() {
-	static const char *const names[] = { "Free For All", "Duel", "Race", "Team Deathmatch", "Clan Arena",
-		"Capture the Flag", "One Flag CTF", "Overload", "Harvester", "Freeze Tag", "Domination",
-		"Attack and Defend", "Red Rover" };
-	if ( cgs.gametype < 0 || cgs.gametype >= (int)ARRAY_LEN( names ) ) {
-		return "Unknown Gametype";
-	}
-	return names[cgs.gametype];
+const char *CG_GameTypeString( void ) {
+	return CG_LoadingGametypeName( cgs.gametype );
 }
 /* Retail 0x10034c20: font 0 at the rect's top, centered on its origin for
  * center alignment. */
@@ -1629,6 +1623,12 @@ void CG_MouseMoveTo(int x, int y) {
 	}
 	cgs.cursorX = x;
 	cgs.cursorY = y;
+	if (cg.endVoteCatcher) {
+		cgDC.cursorx = x;
+		cgDC.cursory = y;
+		Menu_HandleMouseMove(Menus_FindByName(CG_ScoreMenuName(qtrue)), x, y);
+		return;
+	}
 	Display_MouseMove(NULL, x, y);
 }
 
@@ -1681,6 +1681,24 @@ void CG_EventHandling(cgame_event_t type) {
 void CG_KeyEvent(int key, qboolean down) {
 
 	if (!down) {
+		return;
+	}
+
+	if (cg.endVoteCatcher && key == K_MOUSE1) {
+		static const char *const buttons[] = {
+			"voting_mapone_button", "voting_maptwo_button", "voting_mapthree_button"
+		};
+		menuDef_t *menu = Menus_FindByName(CG_ScoreMenuName(qtrue));
+		int i;
+		if (!menu || !ui_voteactive.integer) return;
+		for (i = 0; i < ARRAY_LEN(buttons); ++i) {
+			itemDef_t *button = Menu_FindItemByName(menu, buttons[i]);
+			if (button && (button->window.flags & WINDOW_VISIBLE) &&
+			    Rect_ContainsPoint(&button->window.rect, cgs.cursorX, cgs.cursorY)) {
+				trap_SendClientCommand(va("vote %d", i + 1));
+				break;
+			}
+		}
 		return;
 	}
 

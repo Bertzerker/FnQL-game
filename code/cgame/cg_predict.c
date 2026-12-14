@@ -15,6 +15,32 @@ static	centity_t	*cg_solidEntities[MAX_ENTITIES_IN_SNAPSHOT];
 static	int			cg_numTriggerEntities;
 static	centity_t	*cg_triggerEntities[MAX_ENTITIES_IN_SNAPSHOT];
 
+// Inline brush models use the same BSP model lump for rendering and
+// collision. Refresh at map registration, even for an invalid draw handle.
+static struct {
+	vec3_t mins, maxs;
+	qboolean valid;
+} cg_inlineBounds[MAX_MODELS];
+
+void CG_SetInlineTraceBounds( int model, const vec3_t mins, const vec3_t maxs ) {
+	int i;
+
+	if ( model <= 0 || model >= MAX_MODELS ) {
+		return;
+	}
+	cg_inlineBounds[model].valid = qfalse;
+	for ( i = 0; i < 3; i++ ) {
+		if ( !(mins[i] < maxs[i]) ) {
+			return;
+		}
+		// CM expands submodels by one unit. Leave another unit for
+		// trace epsilon and roundoff near the edges.
+		cg_inlineBounds[model].mins[i] = mins[i] - 2.0f;
+		cg_inlineBounds[model].maxs[i] = maxs[i] + 2.0f;
+	}
+	cg_inlineBounds[model].valid = qtrue;
+}
+
 static qboolean CG_IsTurretShotBox( const entityState_t *state ) {
 	return state->eType == ET_GENERAL && state->generic1 == AFTERLIVE_TURRET_MODEL && !state->solid;
 }
@@ -89,6 +115,19 @@ static void CG_ClipMoveToEntities ( const vec3_t start, const vec3_t mins, const
 	vec3_t		bmins, bmaxs;
 	vec3_t		origin, angles;
 	centity_t	*cent;
+	vec3_t		sweepMin, sweepMax;
+	// Unowned debris does many short sweeps per simulation step. Retain
+	// the original exact path for player movement, aim and camera traces.
+	const qboolean debris = !tr->allsolid && mask == MASK_SOLID && skipNumber == ENTITYNUM_NONE &&
+		mins && maxs && mins[0] < maxs[0] && mins[1] < maxs[1] && mins[2] < maxs[2];
+
+	if ( debris ) {
+		int j;
+		for ( j = 0; j < 3; j++ ) {
+			sweepMin[j] = ( start[j] < end[j] ? start[j] : end[j] ) + mins[j];
+			sweepMax[j] = ( start[j] > end[j] ? start[j] : end[j] ) + maxs[j];
+		}
+	}
 
 	for ( i = 0 ; i < cg_numSolidEntities ; i++ ) {
 		cent = cg_solidEntities[ i ];
@@ -114,12 +153,34 @@ static void CG_ClipMoveToEntities ( const vec3_t start, const vec3_t mins, const
 			VectorCopy( vec3_origin, angles );
 			VectorCopy( cent->lerpOrigin, origin );
 		} else if ( ent->solid == SOLID_BMODEL ) {
-			// special value for bmodel
-			cmodel = trap_CM_InlineModel( ent->modelindex );
+			const int model = ent->modelindex;
 			VectorCopy( cent->lerpAngles, angles );
 			BG_EvaluateTrajectory( &cent->currentState.pos, cg.physicsTime, origin );
+			// Only translations preserve the local axes. Rotated or
+			// unregistered movers always use the full transformed trace.
+			if ( debris && model > 0 && model < cgs.numInlineModels && model < MAX_MODELS &&
+				 cgs.inlineDrawModel[model] && cg_inlineBounds[model].valid &&
+				 !angles[0] && !angles[1] && !angles[2] ) {
+				int j;
+				for ( j = 0; j < 3; j++ ) {
+					if ( sweepMax[j] < origin[j] + cg_inlineBounds[model].mins[j] ||
+						 sweepMin[j] > origin[j] + cg_inlineBounds[model].maxs[j] ) {
+						break;
+					}
+				}
+				if ( j < 3 ) {
+					continue;
+				}
+			}
+			cmodel = trap_CM_InlineModel( model );
 		} else {
-			// encoded bbox
+			// CM_TempBoxModel represents an encoded box with CONTENTS_BODY.
+			// World-only traces (e.g. debris) cannot hit one. Inline map
+			// models and the custom turret checks above still run as usual.
+			// Preserve the original first-entity exit when already inside a solid.
+			if ( !tr->allsolid && !(mask & CONTENTS_BODY) ) {
+				continue;
+			}
 			x = (ent->solid & 255);
 			zd = ((ent->solid>>8) & 255);
 			zu = ((ent->solid>>16) & 255) - 32;

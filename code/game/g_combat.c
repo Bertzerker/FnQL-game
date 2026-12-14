@@ -3,6 +3,7 @@
 // g_combat.c
 
 #include "g_local.h"
+#include "bg_fnql_ext.h"
 
 
 /*
@@ -1208,7 +1209,7 @@ A floating damage number (EV_DAMAGEPLUM) for the attacker, or for everyone
 with g_damagePlums 2 (retail qagamex86 0x100464a0).
 ================
 */
-void G_DamagePlum( gentity_t *attacker, const vec3_t origin, int damage, int weapon ) {
+gentity_t *G_DamagePlum( gentity_t *attacker, const vec3_t origin, int damage, int weapon ) {
 	gentity_t *plum = G_TempEntity( (float *)origin, EV_DAMAGEPLUM );
 
 	plum->r.svFlags |= g_damagePlums.integer == 2 ? SVF_BROADCAST : SVF_SINGLECLIENT;
@@ -1216,6 +1217,27 @@ void G_DamagePlum( gentity_t *attacker, const vec3_t origin, int damage, int wea
 	plum->s.clientNum = attacker->client->ps.clientNum;
 	plum->s.time = damage;
 	plum->s.generic1 = weapon;
+	return plum;
+}
+
+static void G_AbilityDamagePlum( gentity_t *attacker, gentity_t *target, int damage, int weapon ) {
+	vec3_t eye, chest;
+	trace_t sight;
+	VectorCopy( attacker->client->ps.origin, eye );
+	eye[2] += attacker->client->ps.viewheight;
+	VectorCopy( target->client->ps.origin, chest );
+	chest[2] += target->client->ps.viewheight * 0.5f;
+	trap_Trace( &sight, eye, NULL, NULL, chest, attacker->s.number, MASK_SOLID );
+	if ( !sight.startsolid && !sight.allsolid && sight.fraction == 1.0f ) {
+		gentity_t *plum = G_DamagePlum( attacker, chest, damage, weapon );
+		// The AfterLive marker is private to the negotiated attacker's client.
+		plum->r.svFlags = ( plum->r.svFlags & ~SVF_BROADCAST ) | SVF_SINGLECLIENT;
+		if ( G_FnQLExtensions( plum->r.singleClient ) & FNQL_EXT_AFTERLIVE ) {
+			plum->s.eventParm = AFTERLIVE_ABILITY_PLUM;
+			// Zero in older events means that only the impact point is known.
+			plum->s.otherEntityNum2 = target->s.number + 1;
+		}
+	}
 }
 
 
@@ -1710,7 +1732,9 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 		}
 
 		if ( g_damagePlums.integer && client && attacker->client && attacker != targ && targ->health > 0 ) {
-			if ( mod == MOD_SHOTGUN ) {
+			if ( dflags & DAMAGE_ABILITY_PLUM ) {
+				G_AbilityDamagePlum( attacker, targ, damage, G_WeaponForMod( mod ) );
+			} else if ( mod == MOD_SHOTGUN ) {
 				// one plum per blast, sent by the shotgun pattern
 				attacker->client->shotgunDamage[client->ps.clientNum] += damage;
 			} else {

@@ -20,6 +20,18 @@ static struct {
 } localSounds;
 
 void CG_RegisterLocalSounds(void) {
+    /* Warm the active voice pack and its normal fallback during map load.
+     * The choice of voice and playback time remain event-driven. */
+    static const char *const voices[] = {
+        "assist", "defense", "denied", "holy_shit",
+        "first_impressive", "impressive1", "impressive2", "impressive3",
+        "first_excellent", "excellent1", "excellent2", "excellent3",
+        "first_gauntlet", "humiliation1", "humiliation2", "humiliation3",
+        "lead_taken", "lead_tied", "lead_lost", "1_frag", "2_frags", "3_frags",
+        "prepare_to_fight", "three", "two", "one", "fight", "sudden_death",
+        "1_minute", "5_minute", "30_second_warning", "overtime",
+        "vote_now", "vote_passed", "vote_failed"
+    };
     static const char *const killBeeps[8] = {
         "sound/feedback/impact1.ogg", "sound/feedback/impact2.ogg", "sound/feedback/impact3.ogg",
         "sound/feedback/impact4.ogg", "sound/feedback/impact5.ogg", "sound/feedback/impact6.ogg",
@@ -28,6 +40,7 @@ void CG_RegisterLocalSounds(void) {
     char path[MAX_QPATH];
     int i;
     memset(&localSounds, 0, sizeof(localSounds));
+    for (i = 0; i < ARRAY_LEN(voices); ++i) CG_QLVoice(voices[i]);
     for (i = 0; i < 4; ++i) {
         Com_sprintf(path, sizeof(path), "sound/feedback/hit%d.ogg", i);
         localSounds.hit[i] = trap_S_RegisterSound(path, qfalse);
@@ -78,7 +91,7 @@ static sfxHandle_t CG_VariantVoice(int count, const char *first, const char *nam
 /* A medal counter that changed to a nonzero value (0x10043700..0x1004383e).
  * The capture medal uses the flag-capture effect, assist and defense one
  * voice each; the others have a first-award voice and then one of three
- * variants at random. Voices resolve only when a medal is awarded. */
+ * variants at random. The initial voice pack is already in the sound cache. */
 static void CG_Medal(const playerState_t *ps, const playerState_t *ops, int counter, qhandle_t shader,
                      sfxHandle_t effect, const char *voice, const char *first, const char *variants) {
     int count = ps->persistant[counter];
