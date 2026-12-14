@@ -200,6 +200,9 @@ qagame = shared_library(module_prefix + 'qagame' + module_arch,
   install: true,
   install_dir: 'baseq3')
 
+game_connect_test = executable('game_connect', files('tests/game_connect.c'),
+  c_args: c_args + qagame_args, link_with: qagame)
+test('game-connect', game_connect_test, suite: 'unit')
 
 cgame = shared_library(module_prefix + 'cgame' + module_arch,
   files(
